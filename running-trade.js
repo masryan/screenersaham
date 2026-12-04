@@ -42,7 +42,7 @@ const CFG=Object.assign({ws:true,rest:false,url:DEF_URL,pollSec:3,tickers:"",hak
 // URL lama tersimpan di localStorage memakai order_by salah (RUN_TRADE_...): perbaiki otomatis. trade_number dibuang karena itu kursor tetap (data basi).
 CFG.url=String(CFG.url||DEF_URL).replace("RUN_TRADE_ORDER_BY_TIME","RUNNING_TRADE_ORDER_BY_TIME").replace(/([?&])trade_number=\d*&?/,"$1").replace(/[?&]$/,"");
 { const D={zoneOnly:false,rrMin:1.5,confScr:true,tgPlan:false,tgPlanScore:75,favBrk:"",favAlert:false,modal:0,riskPct:1,minRate:0,persMin:0,confSec:true,liqPos:25,freshHour:18,gainMin:2,gainAlert:true,gainBase:"close",gainFlow:"all",qscan:false,gainRec:true,exitAlert:true,exitDrop:2,gAlHaka:0,gAlHigh:0,autoGh:true}; for(const k in D) if(CFG[k]===undefined) CFG[k]=D[k]; }
-const RT={on:false,lastTs:{},first:[],diagOpen:false,trades:[],seen:new Set(),fp:new Map(),bigQ:[],sort:LS("rt_sort",{}),q:"",sel:"",bigOnly:false,gen:0,mm:{},cloud:{},streak:new Map(),streakAt:0,streakBusy:false,hq:LS("rt_hq",{}),bday:new Map(),bdBusy:false,bdErr:null,bdWant:[],sec:"",secMap:new Map(),tblData:{},gb:LS("rt_gb","ty"),frozen:false,hide:LS("rt_cols",{}),colReg:{},cal:LS("rt_cal",{}),restRaw:[],restKeys:[],dvOnly:false,momOnly:false,scOnly:false,cum:new Map(),cumF:new Map(),cumFSince:0,cumFLegacy:0,cumDay:"",mode:LS("rt_mode","win"),raw:new Map(),last:{},lastSide:{},flag:{},samples:[],busy:false,poll:null,rot:0,dirty:0,saved:0,
+const RT={on:false,lastTs:{},first:[],diagOpen:false,preOpen:LS("rt_preopen",true)!==false,trades:[],seen:new Set(),fp:new Map(),bigQ:[],sort:LS("rt_sort",{}),q:"",sel:"",bigOnly:false,gen:0,mm:{},cloud:{},streak:new Map(),streakAt:0,streakBusy:false,hq:LS("rt_hq",{}),bday:new Map(),bdBusy:false,bdErr:null,bdWant:[],sec:"",secMap:new Map(),tblData:{},gb:LS("rt_gb","ty"),frozen:false,hide:LS("rt_cols",{}),colReg:{},cal:LS("rt_cal",{}),restRaw:[],restKeys:[],dvOnly:false,momOnly:false,scOnly:false,cum:new Map(),cumF:new Map(),cumFSince:0,cumFLegacy:0,cumDay:"",mode:LS("rt_mode","win"),raw:new Map(),last:{},lastSide:{},flag:{},samples:[],busy:false,poll:null,rot:0,dirty:0,saved:0,
   st:{quote:0,dup:0,nw:0,nr:0,restored:0,symOk:0,symBad:0,watch:0,frames:0,parsed:0,unparsed:0,trades:0,est:0,brk:0,rest:0,restErr:null,restAt:0,startAt:0}};
 
 /* ---------- util ---------- */
@@ -812,11 +812,14 @@ function view(){
   const inp=(id,v,t)=>`<input id="${id}" ${t||"type=\"number\""} value="${E(v)}">`;
   return `<div class="ex-card"><h3>⚡ Running Trade — deteksi HAKA &amp; akumulasi <span class="ex-mut" style="font-weight:400;font-size:12px">v3.12 · pembanding pasar, ukuran posisi, pelacak posisi, uji ulang parameter</span></h3>
   <div class="ex-mut" style="margin-bottom:10px;line-height:1.55">HAKA = pembeli agresif menyambar offer; nilai dihitung dari harga × lot × 100. ⭐ = Watchlist/posisi, ✨ = lolos Smart Pick (arahkan kursor untuk nama sinyalnya), 📈 = trend Bullish di Screener, ✅ = keyakinan tinggi. Batas nilai (HAKA, akumulasi, bandar, transaksi besar) dikalikan ×N sesuai likuiditas saham (acuan di pengaturan; saham sepi 0.3×, sangat likuid sampai 5×). Deteksi memakai transaksi yang tertangkap sejak tombol Mulai ditekan, jadi butuh beberapa menit untuk terisi. Klik judul kolom untuk mengurutkan, klik nama ticker untuk membuka Detail Emiten (analisa lengkap), klik 🔎 untuk panel detail running trade.</div>
-  <div class="rt-tools" style="margin:0 0 12px"><b>Preset ambang:</b>
+  <div class="rt-tools" style="margin:0 0 12px">
+    <button class="ex-btn" id="rtPreTog" data-act="rtPreTog" aria-expanded="${RT.preOpen?"true":"false"}" aria-controls="rtPreBody" title="Buka/tutup daftar preset (pilihan diingat)"><span id="rtPreArw">${RT.preOpen?"▾":"▸"}</span> <b>Preset ambang</b></button>
+    <span class="ex-mut">Aktif: <b id="rtPreAct">${E(presetName())}</b></span>
+    <span id="rtPreBody" style="display:${RT.preOpen?"contents":"none"}">
     ${Object.keys(PRESETS).map(k=>`<button class="ex-btn ${sameP(PRESETS[k].v)?"pri":""}" data-act="rtPre_${k}" title="${E(PRESETS[k].d)}">${PRESETS[k].n}</button>`).join("")}${Object.keys(GPRE).map(k=>`<button class="ex-btn ${sameG(k)?"pri":""}" data-act="rtGPre_${k}" title="${E(GPRE[k].d)}">${GPRE[k].n}</button>`).join("")}
     ${userPres().map(q=>`<span style="display:inline-flex;gap:2px;align-items:center"><button class="ex-btn ${sameP(q.v)?"pri":""}" data-rt-upre="${E(q.id)}" title="Pakai preset ini">💾 ${E(q.n)}</button><button class="ex-btn" data-rt-udel="${E(q.id)}" title="Hapus preset ini" style="padding:0 6px">✕</button></span>`).join("")}
     <button class="ex-btn" data-act="rtPreSave" title="Simpan ambang & jendela saat ini sebagai preset baru (nama yang sama = timpa preset itu)">➕ Simpan pengaturan ini</button>
-    <span class="ex-mut">Aktif: <b>${E(presetName())}</b> · preset hanya mengubah jendela &amp; ambang nilai/rasio/min transaksi/interval/konfluensi (sumber data, alert, filter lot &amp; harga tidak ikut berubah)</span></div>
+    <span class="ex-mut">preset hanya mengubah jendela &amp; ambang nilai/rasio/min transaksi/interval/konfluensi (sumber data, alert, filter lot &amp; harga tidak ikut berubah)</span></span></div>
   <div class="ex-grid">
     ${ck("rt-ws",CFG.ws)}Sumber WebSocket (ekstensi)</label>
     ${ck("rt-rest",CFG.rest)}Sumber REST polling</label>
@@ -2334,6 +2337,11 @@ X.act("rtCopyMkt",()=>{       // CSV tabel Semua saham sesuai urutan sort yang s
 });
 Object.keys(PRESETS).forEach(k=>X.act("rtPre_"+k,()=>{ readCfg(); applyPreset(PRESETS[k].v,PRESETS[k].n); }));
 Object.keys(GPRE).forEach(k=>X.act("rtGPre_"+k,()=>{ readCfg(); applyGainPreset(k); }));
+X.act("rtPreTog",()=>{        // buka/tutup blok preset tanpa render ulang; pilihan disimpan
+  RT.preOpen=!RT.preOpen; SV("rt_preopen",RT.preOpen);
+  const b=document.getElementById("rtPreBody"), a=document.getElementById("rtPreArw"), t=document.getElementById("rtPreTog");
+  if(b) b.style.display=RT.preOpen?"contents":"none"; if(a) a.textContent=RT.preOpen?"▾":"▸"; if(t) t.setAttribute("aria-expanded",RT.preOpen?"true":"false");
+});
 X.act("rtPreSave",()=>{
   readCfg(); const v={}; PRE_KEYS.forEach(k=>{ v[k]=CFG[k]; }); const L=userPres();
   let nm=prompt("Nama preset (nama yang sama menimpa preset lama):","Preset "+(L.length+1)); if(nm==null) return;
