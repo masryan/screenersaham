@@ -56,6 +56,21 @@ function filterLabels(c,x){
   if(x.q) out.push("cari “"+x.q+"”");
   return out;
 }
-const api={LADDER,bucketOf,isLadder,snapUp,newLb,lbAdd,lbSum,lbPack,lbUnpack,lotOk,filterLabels};
+// ---- Combo: deretan transaksi berurutan satu sisi (beli/jual) per ticker, SETELAH filter Min lot ----
+// Transaksi di bawah Min lot tidak dihitung dan tidak memutus combo. Combo putus saat ada transaksi sisi lawan yang lolos filter.
+// o = {minLot, jumbo:(x)=>boolean}. Mengembalikan combo sebelumnya yang baru saja putus (atau null).
+function comboApply(M,x,o){
+  o=o||{}; if(o.minLot>0&&x.lot<o.minLot) return null;
+  const v=x.px*x.lot*100, s=x.side==="B"?"B":"S"; let c=M.get(x.tk), closed=null;
+  if(!c||c.side!==s){ closed=c||null; c={tk:x.tk,side:s,n:0,lot:0,val:0,t0:x.ts,t1:x.ts,p0:x.px,p1:x.px,hi:x.px,lo:x.px,jb:0,mx:0}; M.set(x.tk,c); }
+  c.n++; c.lot+=x.lot; c.val+=v; if(x.ts>c.t1) c.t1=x.ts; c.p1=x.px; if(x.px>c.hi) c.hi=x.px; if(x.px<c.lo) c.lo=x.px; if(x.lot>c.mx) c.mx=x.lot;
+  if(o.jumbo&&o.jumbo(x)) c.jb++;
+  return closed;
+}
+function comboRow(c,now,o){        // metrik turunan untuk tampilan; o = {liveSec}
+  o=o||{}; const durS=Math.max(0,(c.t1-c.t0)/1000), idle=Math.max(0,(now-c.t1)/1000);
+  return Object.assign({},c,{avgLot:c.lot/c.n,avgVal:c.val/c.n,perMin:c.n/(Math.max(durS,60)/60),durS,idle,alive:idle<=(o.liveSec||90),chg:c.p0>0?(c.p1-c.p0)/c.p0*100:0});
+}
+const api={LADDER,bucketOf,isLadder,snapUp,newLb,lbAdd,lbSum,lbPack,lbUnpack,lotOk,filterLabels,comboApply,comboRow};
 if(typeof module!=="undefined"&&module.exports) module.exports=api; else root.RTCore=api;
 })(typeof window!=="undefined"?window:globalThis);
