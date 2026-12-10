@@ -43,7 +43,7 @@ const CFG=Object.assign({ws:true,rest:false,url:DEF_URL,pollSec:3,tickers:"",hak
 // URL lama tersimpan di localStorage memakai order_by salah (RUN_TRADE_...): perbaiki otomatis. trade_number dibuang karena itu kursor tetap (data basi).
 CFG.url=String(CFG.url||DEF_URL).replace("RUN_TRADE_ORDER_BY_TIME","RUNNING_TRADE_ORDER_BY_TIME").replace(/([?&])trade_number=\d*&?/,"$1").replace(/[?&]$/,"");
 { const D={zoneOnly:false,rrMin:1.5,confScr:true,tgPlan:false,tgPlanScore:75,favBrk:"",favAlert:false,modal:0,riskPct:1,minRate:0,persMin:0,confSec:true,liqPos:25,freshHour:18,gainMin:2,gainAlert:true,gainBase:"close",gainFlow:"all",qscan:false,gainRec:true,exitAlert:true,exitDrop:2,gAlHaka:0,gAlHigh:0,autoGh:true}; for(const k in D) if(CFG[k]===undefined) CFG[k]=D[k]; }
-const RT={on:false,lastTs:{},first:[],diagOpen:false,combo:new Map(),comboDay:"",cmbPrev:new Map(),cmb:LS("rt_cmb","all"),cmLive:LS("rt_cmlive",false)===true,preOpen:LS("rt_preopen",true)!==false,trades:[],seen:new Set(),fp:new Map(),bigQ:[],sort:LS("rt_sort",{}),q:"",sel:"",bigOnly:false,gen:0,mm:{},cloud:{},streak:new Map(),streakAt:0,streakBusy:false,hq:LS("rt_hq",{}),bday:new Map(),bdBusy:false,bdErr:null,bdWant:[],sec:"",secMap:new Map(),tblData:{},gb:LS("rt_gb","ty"),frozen:false,hide:LS("rt_cols",{}),colReg:{},cal:LS("rt_cal",{}),restRaw:[],restKeys:[],dvOnly:false,momOnly:false,scOnly:false,cum:new Map(),cumF:new Map(),cumFSince:0,cumFLegacy:0,cumDay:"",mode:LS("rt_mode","win"),raw:new Map(),last:{},lastSide:{},flag:{},samples:[],busy:false,poll:null,rot:0,dirty:0,saved:0,
+const RT={on:false,lastTs:{},first:[],diagOpen:false,view:LS("rt_view","ringkas")==="lengkap"?"lengkap":"ringkas",setOpen:LS("rt_setopen",false)===true,advOpen:LS("rt_advopen",false)===true,toolsOpen:LS("rt_toolsopen",false)===true,connOpen:LS("rt_connopen",false)===true,combo:new Map(),comboDay:"",cmbPrev:new Map(),cmb:LS("rt_cmb","all"),cmLive:LS("rt_cmlive",false)===true,preOpen:LS("rt_preopen",true)!==false,trades:[],seen:new Set(),fp:new Map(),bigQ:[],sort:LS("rt_sort",{}),q:"",sel:"",bigOnly:false,gen:0,mm:{},cloud:{},streak:new Map(),streakAt:0,streakBusy:false,hq:LS("rt_hq",{}),bday:new Map(),bdBusy:false,bdErr:null,bdWant:[],sec:"",secMap:new Map(),tblData:{},gb:LS("rt_gb","ty"),frozen:false,hide:LS("rt_cols",{}),colReg:{},cal:LS("rt_cal",{}),restRaw:[],restKeys:[],dvOnly:false,momOnly:false,scOnly:false,cum:new Map(),cumF:new Map(),cumFSince:0,cumFLegacy:0,cumDay:"",mode:LS("rt_mode","win"),raw:new Map(),last:{},lastSide:{},flag:{},samples:[],busy:false,poll:null,rot:0,dirty:0,saved:0,
   st:{quote:0,dup:0,nw:0,nr:0,restored:0,symOk:0,symBad:0,watch:0,frames:0,parsed:0,unparsed:0,trades:0,est:0,brk:0,rest:0,restErr:null,restAt:0,startAt:0}};
 
 /* ---------- util ---------- */
@@ -811,6 +811,7 @@ function colPanel(){
    +".rt-chip{display:inline-block;font-size:10px;font-weight:700;padding:0 5px;margin-left:3px;border-radius:8px;border:1px solid rgba(128,128,128,.45)}.rt-chip.j{background:rgba(250,204,21,.25)}.rt-chip.f{background:rgba(59,130,246,.2)}.rt-chip.r{background:rgba(148,163,184,.25)}"
    +".rt-act{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;margin-top:8px}.rt-actc{border:1px solid rgba(128,128,128,.3);border-radius:8px;padding:8px;font-size:12px}.rt-bar{display:flex;height:6px;border-radius:3px;overflow:hidden;margin:5px 0 3px;background:rgba(128,128,128,.25)}"
    +"@media (prefers-reduced-motion:reduce){.rt-cmb-B>td,.rt-cmb-S>td,.rt-bounce{animation:none}}"
+   +".rt-v-ringkas .rt-lk{display:none!important}.rt-gh{margin-top:10px;padding-top:6px;border-top:1px solid rgba(128,128,128,.3)}.rt-flow{border-left:3px solid rgba(59,130,246,.6);padding:4px 10px;margin:0 0 10px;line-height:1.55}"
    +".rt-tools{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-top:10px}.rt-tools label{display:inline-flex;flex-direction:row;align-items:center;gap:6px}"
    +"#rtDyn .ex-wrap{overflow:auto;max-height:70vh}#rtDyn .ex-wrap thead th{position:sticky;top:0;z-index:2}#rtDyn .ex-wrap thead th:first-child{left:0;z-index:3}"
    +"#rtDyn .ex-wrap tbody td:first-child{position:sticky;left:0;z-index:1;background-color:var(--rt-bg,Canvas)}"
@@ -825,8 +826,22 @@ const ck=(id,v)=>`<label style="flex-direction:row;align-items:center;gap:6px"><
 function view(){
   const sel=(id,arr,v)=>`<select id="${id}">${arr.map(n=>`<option value="${n}"${+v===n?" selected":""}>${n} menit</option>`).join("")}</select>`;
   const inp=(id,v,t)=>`<input id="${id}" ${t||"type=\"number\""} value="${E(v)}">`;
-  return `<div class="ex-card"><h3>⚡ Running Trade — deteksi HAKA &amp; akumulasi <span class="ex-mut" style="font-weight:400;font-size:12px">v3.12 · pembanding pasar, ukuran posisi, pelacak posisi, uji ulang parameter</span></h3>
-  <div class="ex-mut" style="margin-bottom:10px;line-height:1.55">HAKA = pembeli agresif menyambar offer; nilai dihitung dari harga × lot × 100. ⭐ = Watchlist/posisi, ✨ = lolos Smart Pick (arahkan kursor untuk nama sinyalnya), 📈 = trend Bullish di Screener, ✅ = keyakinan tinggi. Batas nilai (HAKA, akumulasi, bandar, transaksi besar) dikalikan ×N sesuai likuiditas saham (acuan di pengaturan; saham sepi 0.3×, sangat likuid sampai 5×). Deteksi memakai transaksi yang tertangkap sejak tombol Mulai ditekan, jadi butuh beberapa menit untuk terisi. Klik judul kolom untuk mengurutkan, klik nama ticker untuk membuka Detail Emiten (analisa lengkap), klik 🔎 untuk panel detail running trade.</div>
+  return `<div id="rtRoot" class="rt-v-${RT.view}">
+<div class="ex-card"><h3>⚡ Running Trade</h3>
+  <div class="rt-tools" style="margin:0 0 8px"><b>Tampilan:</b>
+    <button class="ex-btn${RT.view==="ringkas"?" pri":""}" data-act="rtView_ringkas" title="Radar kandidat, Combo, dan Lot besar saja">🎯 Ringkas</button>
+    <button class="ex-btn${RT.view==="lengkap"?" pri":""}" data-act="rtView_lengkap" title="Semua tabel, kolom, dan opsi">📚 Lengkap</button>
+    <span class="ex-mut" id="rtViewHint">${RT.view==="ringkas"?"Radar → Combo → Lot besar. Pengaturan dan tabel lain disembunyikan.":"Semua tabel, kolom, dan opsi tampil."}</span></div>
+  <div class="ex-mut rt-lk" style="margin-bottom:10px;line-height:1.55">HAKA = pembeli agresif menyambar offer; nilai dihitung dari harga × lot × 100. ⭐ = Watchlist/posisi, ✨ = lolos Smart Pick (arahkan kursor untuk nama sinyalnya), 📈 = trend Bullish di Screener, ✅ = keyakinan tinggi. Batas nilai (HAKA, akumulasi, bandar, transaksi besar) dikalikan ×N sesuai likuiditas saham (acuan di pengaturan; saham sepi 0.3×, sangat likuid sampai 5×). Deteksi memakai transaksi yang tertangkap sejak tombol Mulai ditekan, jadi butuh beberapa menit untuk terisi. Klik judul kolom untuk mengurutkan, klik nama ticker untuk membuka Detail Emiten (analisa lengkap), klik 🔎 untuk panel detail running trade.</div>
+  <div class="rt-tools" style="margin:0 0 10px">
+  <button class="ex-btn ${RT.on?"":"pri"}" data-act="rtToggle">${RT.on?"⏸ Berhenti":"▶ Mulai"}</button>
+    <label>🔍 Cari ticker <input id="rtq" type="text" placeholder="BBCA, GO" value="${E(RT.q)}"></label>
+    <label title="Sama dengan Pengaturan → Min lot per transaksi. Berlaku untuk semua tabel; 0 = semua ukuran lot">📏 Min lot/transaksi <input id="rtml" type="number" min="0" step="10" list="rtLotList" value="${CFG.minLot||0}" style="width:90px"><datalist id="rtLotList">${[10,20,30,50,100,150,200,300,500,1000,2000,5000].map(v=>`<option value="${v}">`).join("")}</datalist></label>
+    <label>🔎 Detail saham <input id="rtsel" type="text" placeholder="BBRI" value="${E(RT.sel)}"></label>
+    <button id="rtFreezeBtn" class="ex-btn${RT.frozen?" pri":""}" data-act="rtFreeze" title="Tahan tampilan tabel (data tetap direkam)">${RT.frozen?"▶ Lanjutkan tampilan":"⏸ Jeda tampilan"}</button>
+    <button class="ex-btn" id="rtSetTog" data-act="rtSetTog" aria-expanded="${RT.setOpen?"true":"false"}" title="Buka/tutup pengaturan (pilihan diingat)"><span id="rtSetArw">${RT.setOpen?"▾":"▸"}</span> ⚙ Pengaturan</button>
+    <button class="ex-btn" id="rtToolsTog" data-act="rtToolsTog" aria-expanded="${RT.toolsOpen?"true":"false"}" title="Reset data, tes alert, ekspor, dan opsi tabel"><span id="rtToolsArw">${RT.toolsOpen?"▾":"▸"}</span> 🧰 Alat</button>
+  </div>
   <div class="rt-tools" style="margin:0 0 12px">
     <button class="ex-btn" id="rtPreTog" data-act="rtPreTog" aria-expanded="${RT.preOpen?"true":"false"}" aria-controls="rtPreBody" title="Buka/tutup daftar preset (pilihan diingat)"><span id="rtPreArw">${RT.preOpen?"▾":"▸"}</span> <b>Preset ambang</b></button>
     <span class="ex-mut">Aktif: <b id="rtPreAct">${E(presetName())}</b></span>
@@ -835,7 +850,78 @@ function view(){
     ${userPres().map(q=>`<span style="display:inline-flex;gap:2px;align-items:center"><button class="ex-btn ${sameP(q.v)?"pri":""}" data-rt-upre="${E(q.id)}" title="Pakai preset ini">💾 ${E(q.n)}</button><button class="ex-btn" data-rt-udel="${E(q.id)}" title="Hapus preset ini" style="padding:0 6px">✕</button></span>`).join("")}
     <button class="ex-btn" data-act="rtPreSave" title="Simpan ambang & jendela saat ini sebagai preset baru (nama yang sama = timpa preset itu)">➕ Simpan pengaturan ini</button>
     <span class="ex-mut">preset hanya mengubah jendela &amp; ambang nilai/rasio/min transaksi/interval/konfluensi (sumber data, alert, filter lot &amp; harga tidak ikut berubah)</span></span></div>
-  <div class="ex-grid">
+  <div id="rtSetBody" style="display:${RT.setOpen?"block":"none"}">
+    <div class="ex-mut" style="margin:4px 0 6px"><b>Dasar</b> — yang paling sering dipakai. Pengaturan lain ada di Lanjutan.</div>
+    <div class="ex-grid">
+    <label>Min lot per transaksi (0 = nonaktif)${inp("rt-minlot",CFG.minLot,'type="number" min="0" list="rtLotList"')}</label>
+    <label>Harga min (Rp; 0 = nonaktif)${inp("rt-pmin",CFG.pxMin)}</label>
+    <label>Harga maks (Rp; 0 = nonaktif)${inp("rt-pmax",CFG.pxMax)}</label>
+    <label>Min jumlah transaksi (filter tidak likuid)${inp("rt-mt",CFG.minTrades)}</label>
+    <label title="Combo = transaksi beruntun searah di satu saham (setelah Min lot). Hanya yang sepanjang ini yang ditampilkan">Combo: min transaksi beruntun${inp("rt-cbmin",CFG.comboMin)}</label>
+    <label>Jendela akumulasi${sel("rt-aw",[1,2,3,5,15,30,60],CFG.accWin)}</label>
+    ${ck("rt-own",CFG.onlyOwn)}Hanya Watchlist/Posisi ⭐</label>
+    ${ck("rt-bull",CFG.onlyBull)}Hanya trend Bullish di Screener 📈</label>
+    </div>
+    <div style="margin:12px 0 6px"><button class="ex-btn" id="rtAdvTog" data-act="rtAdvTog" aria-expanded="${RT.advOpen?"true":"false"}"><span id="rtAdvArw">${RT.advOpen?"▾":"▸"}</span> Pengaturan lanjutan <span class="ex-mut">(ambang sinyal, combo, konfluensi, gain, alert, sumber data)</span></button></div>
+    <div id="rtAdvBody" style="display:${RT.advOpen?"block":"none"}">
+      <div class="ex-grid">
+    <div class="ex-wide rt-gh"><b>Ambang sinyal</b></div>
+    <label>Jendela HAKA${sel("rt-hw",[1,3,5,15],CFG.hakaWin)}</label>
+    <label>Min nilai HAKA (jt Rp)${inp("rt-hmin",CFG.hakaMinJt)}</label>
+    <label>Min rasio HAKA (%)${inp("rt-hr",CFG.hakaRatio)}</label>
+    <label>Transaksi besar ≥ (jt Rp)${inp("rt-big",CFG.bigJt)}</label>
+    <label>Lot besar ≥ (selain batas Rp; 0 = nonaktif)${inp("rt-biglot",CFG.bigLot)}</label>
+    <label>Min net beli akumulasi (jt Rp)${inp("rt-amin",CFG.accMinJt)}</label>
+    <label>Min rasio beli akumulasi (%)${inp("rt-ar",CFG.accRatio)}</label>
+    <label>Min net broker/bandar (jt Rp)${inp("rt-bmin",CFG.brkMinJt)}</label>
+    <label>Min total lot HAKA (jendela HAKA)${inp("rt-hlot",CFG.hakaMinLot)}</label>
+    <label>Min net lot beli akumulasi${inp("rt-alot",CFG.accMinLot)}</label>
+    <label>Min net lot broker/bandar &amp; asing${inp("rt-blot",CFG.brkMinLot)}</label>
+    ${ck("rt-adapt",CFG.adapt)}Batas menyesuaikan likuiditas saham</label>
+    <label>Likuiditas acuan (miliar Rp/hari)${inp("rt-ref",CFG.refAdvM)}</label>
+    <label>Min kecepatan tape (trx/mnt; 0 = otomatis: batas = persentil ke-20 saham aktif, hanya menandai, tidak menyaring tabel)${inp("rt-minrate",CFG.minRate)}</label>
+    <label>Posisi maks. dibanding nilai transaksi 1 menit (%) — di atasnya ditandai "Posisi besar"${inp("rt-liqpos",CFG.liqPos)}</label>
+    <div class="ex-wide rt-gh"><b>Combo</b></div>
+    <label title="Combo dianggap masih hidup bila transaksi terakhirnya belum lebih lama dari ini">Combo hidup (detik)${inp("rt-clive",CFG.comboLive)}</label>
+    <label title="Tanda FREQ muncul bila transaksi per menit di combo mencapai angka ini">FREQ: transaksi/menit ≥${inp("rt-cfreq",CFG.comboFreq)}</label>
+    <div class="ex-wide rt-gh"><b>Konfluensi &amp; rencana trading</b></div>
+    <label>Min jumlah sinyal konfluensi (1–8)${inp("rt-cmin",CFG.confMin)}</label>
+    ${ck("rt-scr",CFG.confScr)}Konfluensi: tambah/kurangi skor dengan skor teknikal &amp; fundamental Screener</label>
+    ${ck("rt-sec",CFG.confSec)}Konfluensi: bonus/penalti arah aliran sektor</label>
+    ${ck("rt-zone",CFG.zoneOnly)}Tabel hanya saham yang harganya masih di zona entri &amp; R:R ≥ batas</label>
+    <label>Min R:R ke TP1 (dari harga live)${inp("rt-rrmin",CFG.rrMin)}</label>
+    <label>Modal trading (Rp; 0 = nonaktif)${inp("rt-modal",CFG.modal)}</label>
+    <label>Risiko per trade (% modal)${inp("rt-risk",CFG.riskPct)}</label>
+    <label>Broker favorit (kode, pisah koma)${inp("rt-fav",CFG.favBrk,"type=\"text\" placeholder=\"YP, PD, CC\"")}</label>
+    <label>Biaya jual-beli bolak-balik (%) untuk analisa hit-rate${inp("rt-cost",CFG.cost)}</label>
+    <div class="ex-wide rt-gh"><b>Tabel Gain</b></div>
+    <label>Tabel Gain: min kenaikan (%; 0 = semua yang naik)${inp("rt-gain",CFG.gainMin,"type=\"number\" step=\"0.1\" min=\"0\"")}</label>
+    <label>Tabel Gain: acuan kenaikan<select id="rt-gbase"><option value="close"${CFG.gainBase!=="open"?" selected":""}>Close kemarin</option><option value="open"${CFG.gainBase==="open"?" selected":""}>Open hari ini</option></select></label>
+    <label>Tabel Gain: syarat aliran beli (tambahan di luar min kenaikan)<select id="rt-gflow"><option value="all"${CFG.gainFlow==="all"||!CFG.gainFlow?" selected":""}>Tanpa syarat aliran (semua yang memenuhi min kenaikan)</option><option value="net"${CFG.gainFlow==="net"?" selected":""}>Net beli (HAKA &gt; HAKI di jendela HAKA)</option><option value="haka"${CFG.gainFlow==="haka"?" selected":""}>Lolos tabel 🔥 HAKA</option></select></label>
+    ${ck("rt-qscan",CFG.qscan)}Pindai kuotasi seluruh pasar untuk Tabel Gain (±3 saham/2 dtk lewat endpoint orderbook Stockbit; tes dulu lewat tombol 🔬 di kartu Naik)</label>
+    ${ck("rt-grec",CFG.gainRec)}Catat sinyal 📈 Gain ke Analisa hit-rate (saat saham baru masuk Tabel Gain; maks 40 per hari)</label>
+    <div class="ex-wide rt-gh"><b>Alert &amp; Telegram</b></div>
+    ${ck("rt-tg",CFG.tg)}Kirim alert ke Telegram</label>
+    ${ck("rt-bn",CFG.bn)}Notifikasi browser saat tab tidak aktif</label>
+    ${ck("rt-snd",CFG.snd)}Bunyi saat alert</label>
+    ${ck("rt-balert",CFG.bigAlert)}Alert lot JUMBO/MEGA 🐘</label>
+    ${ck("rt-malert",CFG.momAlert)}Alert momentum 🚀/🔻 (%Buy melonjak/anjlok)</label>
+    ${ck("rt-galert",CFG.gainAlert)}Alert 📈 saat saham baru masuk Tabel Gain (naik ≥ ambang &amp; lolos syarat aliran) (sekali per saham per hari)</label>
+    <label>Alert 📈 hanya bila HAKA ≥ (Rp juta; 0 = tanpa syarat)${inp("rt-galhaka",CFG.gAlHaka)}</label>
+    <label>Alert 📈 hanya bila jarak dari high ≤ (%; 0 = tanpa syarat)${inp("rt-galhigh",CFG.gAlHigh,"type=\"number\" step=\"0.1\" min=\"0\"")}</label>
+    ${ck("rt-exit",CFG.exitAlert)}Alert keluar ⚠️ untuk posisi 📍 yang diikuti: turun dari high sejak diikuti, atau momentum berbalik saat HAKI &gt; HAKA</label>
+    <label>Alert keluar: turun dari high ≥ (%)${inp("rt-exitdrop",CFG.exitDrop,"type=\"number\" step=\"0.1\" min=\"0.1\"")}</label>
+    ${ck("rt-autogh",CFG.autoGh)}Pantau per ticker gainer berulang (beruntun ≥ 3 hari; riwayat dimuat otomatis dari Supabase)</label>
+    ${ck("rt-calert",CFG.confAlert)}Alert konfluensi 🎯 (skor ≥ 75, ≥ 4 sinyal)</label>
+    ${ck("rt-tgp",CFG.tgPlan)}Telegram: kirim rencana trading untuk sinyal lengkap (konfluensi tinggi + di zona entri + net beli)</label>
+    <label>Skor konfluensi min untuk Telegram rencana (1–100)${inp("rt-tgps",CFG.tgPlanScore)}</label>
+    <label>Telegram rencana: min lama bertahan di konfluensi (menit; 0 = nonaktif)${inp("rt-pers",CFG.persMin)}</label>
+    ${ck("rt-favalert",CFG.favAlert)}Alert ⭐ bila broker favorit masuk Top 3 beli</label>
+    ${ck("rt-dg",CFG.digest)}Digest Telegram berkala (konfluensi, momentum, lot besar)</label>
+    <label>Interval digest (menit, min 5)${inp("rt-dgmin",CFG.digestMin)}</label>
+    <label>Jumlah saham di digest (1–10)${inp("rt-dgn",CFG.digestN)}</label>
+    ${ck("rt-dgc",CFG.digestClose)}Kirim juga ringkasan penutupan (15:50 WIB)</label>
+    <div class="ex-wide rt-gh"><b>Sumber data &amp; koneksi</b></div>
     ${ck("rt-ws",CFG.ws)}Sumber WebSocket (ekstensi)</label>
     ${ck("rt-rest",CFG.rest)}Sumber REST polling</label>
     <label>Interval REST (detik)${inp("rt-poll",CFG.pollSec)}</label>
@@ -843,96 +929,37 @@ function view(){
     ${ck("rt-feed",CFG.feed)}Sertakan feed seluruh pasar tiap tarikan (disarankan)</label>
     <label>Ticker REST manual (opsional, ditambahkan di depan)${inp("rt-tickers",CFG.tickers,"type=\"text\" placeholder=\"BBCA, GOTO\"")}</label>
     <label>Ticker per tarikan (1–10, bergiliran)${inp("rt-pp",CFG.perPoll)}</label>
-    ${ck("rt-adapt",CFG.adapt)}Batas menyesuaikan likuiditas saham</label>
-    <label>Likuiditas acuan (miliar Rp/hari)${inp("rt-ref",CFG.refAdvM)}</label>
-    <label>Jendela HAKA${sel("rt-hw",[1,3,5,15],CFG.hakaWin)}</label>
-    <label>Jendela akumulasi${sel("rt-aw",[1,2,3,5,15,30,60],CFG.accWin)}</label>
-    <label>Min nilai HAKA (jt Rp)${inp("rt-hmin",CFG.hakaMinJt)}</label>
-    <label>Min rasio HAKA (%)${inp("rt-hr",CFG.hakaRatio)}</label>
-    <label>Transaksi besar ≥ (jt Rp)${inp("rt-big",CFG.bigJt)}</label>
-    <label>Min net beli akumulasi (jt Rp)${inp("rt-amin",CFG.accMinJt)}</label>
-    <label>Min rasio beli akumulasi (%)${inp("rt-ar",CFG.accRatio)}</label>
-    <label>Min net broker/bandar (jt Rp)${inp("rt-bmin",CFG.brkMinJt)}</label>
-    <label>Min lot per transaksi (0 = nonaktif)${inp("rt-minlot",CFG.minLot)}</label>
-    <label>Lot besar ≥ (selain batas Rp; 0 = nonaktif)${inp("rt-biglot",CFG.bigLot)}</label>
-    <label title="Combo = transaksi beruntun searah di satu saham (setelah Min lot). Hanya yang sepanjang ini yang ditampilkan">Combo: min transaksi beruntun${inp("rt-cmin",CFG.comboMin)}</label>
-    <label title="Combo dianggap masih hidup bila transaksi terakhirnya belum lebih lama dari ini">Combo hidup (detik)${inp("rt-clive",CFG.comboLive)}</label>
-    <label title="Tanda FREQ muncul bila transaksi per menit di combo mencapai angka ini">FREQ: transaksi/menit ≥${inp("rt-cfreq",CFG.comboFreq)}</label>
-    <label>Min total lot HAKA (jendela HAKA)${inp("rt-hlot",CFG.hakaMinLot)}</label>
-    <label>Min net lot beli akumulasi${inp("rt-alot",CFG.accMinLot)}</label>
-    <label>Min net lot broker/bandar &amp; asing${inp("rt-blot",CFG.brkMinLot)}</label>
-    <label>Harga min (Rp; 0 = nonaktif)${inp("rt-pmin",CFG.pxMin)}</label>
-    <label>Harga maks (Rp; 0 = nonaktif)${inp("rt-pmax",CFG.pxMax)}</label>
-    <label>Tabel Gain: min kenaikan (%; 0 = semua yang naik)${inp("rt-gain",CFG.gainMin,"type=\"number\" step=\"0.1\" min=\"0\"")}</label>
-    <label>Tabel Gain: acuan kenaikan<select id="rt-gbase"><option value="close"${CFG.gainBase!=="open"?" selected":""}>Close kemarin</option><option value="open"${CFG.gainBase==="open"?" selected":""}>Open hari ini</option></select></label>
-    <label>Tabel Gain: syarat aliran beli (tambahan di luar min kenaikan)<select id="rt-gflow"><option value="all"${CFG.gainFlow==="all"||!CFG.gainFlow?" selected":""}>Tanpa syarat aliran (semua yang memenuhi min kenaikan)</option><option value="net"${CFG.gainFlow==="net"?" selected":""}>Net beli (HAKA &gt; HAKI di jendela HAKA)</option><option value="haka"${CFG.gainFlow==="haka"?" selected":""}>Lolos tabel 🔥 HAKA</option></select></label>
     ${ck("rt-tick",CFG.tick)}Tebak sisi dengan tick-rule bila kosong</label>
     ${ck("rt-quote",CFG.rejQuote)}Tolak frame mirip kuotasi (tanpa id/waktu/sisi)</label>
-    ${ck("rt-tg",CFG.tg)}Kirim alert ke Telegram</label>
-    ${ck("rt-bn",CFG.bn)}Notifikasi browser saat tab tidak aktif</label>
-    ${ck("rt-snd",CFG.snd)}Bunyi saat alert</label>
-    ${ck("rt-balert",CFG.bigAlert)}Alert lot JUMBO/MEGA 🐘</label>
-    ${ck("rt-malert",CFG.momAlert)}Alert momentum 🚀/🔻 (%Buy melonjak/anjlok)</label>
-    ${ck("rt-qscan",CFG.qscan)}Pindai kuotasi seluruh pasar untuk Tabel Gain (±3 saham/2 dtk lewat endpoint orderbook Stockbit; tes dulu lewat tombol 🔬 di kartu Naik)</label>
-    ${ck("rt-grec",CFG.gainRec)}Catat sinyal 📈 Gain ke Analisa hit-rate (saat saham baru masuk Tabel Gain; maks 40 per hari)</label>
-    ${ck("rt-galert",CFG.gainAlert)}Alert 📈 saat saham baru masuk Tabel Gain (naik ≥ ambang &amp; lolos syarat aliran) (sekali per saham per hari)</label>
-    <label>Alert 📈 hanya bila HAKA ≥ (Rp juta; 0 = tanpa syarat)${inp("rt-galhaka",CFG.gAlHaka)}</label>
-    <label>Alert 📈 hanya bila jarak dari high ≤ (%; 0 = tanpa syarat)${inp("rt-galhigh",CFG.gAlHigh,"type=\"number\" step=\"0.1\" min=\"0\"")}</label>
-    ${ck("rt-exit",CFG.exitAlert)}Alert keluar ⚠️ untuk posisi 📍 yang diikuti: turun dari high sejak diikuti, atau momentum berbalik saat HAKI &gt; HAKA</label>
-    <label>Alert keluar: turun dari high ≥ (%)${inp("rt-exitdrop",CFG.exitDrop,"type=\"number\" step=\"0.1\" min=\"0.1\"")}</label>
-    ${ck("rt-autogh",CFG.autoGh)}Pantau per ticker gainer berulang (beruntun ≥ 3 hari; riwayat dimuat otomatis dari Supabase)</label>
-    <label>Min jumlah sinyal konfluensi (1–8)${inp("rt-cmin",CFG.confMin)}</label>
-    ${ck("rt-calert",CFG.confAlert)}Alert konfluensi 🎯 (skor ≥ 75, ≥ 4 sinyal)</label>
-    ${ck("rt-zone",CFG.zoneOnly)}Tabel hanya saham yang harganya masih di zona entri &amp; R:R ≥ batas</label>
-    <label>Min R:R ke TP1 (dari harga live)${inp("rt-rrmin",CFG.rrMin)}</label>
-    ${ck("rt-scr",CFG.confScr)}Konfluensi: tambah/kurangi skor dengan skor teknikal &amp; fundamental Screener</label>
-    ${ck("rt-tgp",CFG.tgPlan)}Telegram: kirim rencana trading untuk sinyal lengkap (konfluensi tinggi + di zona entri + net beli)</label>
-    <label>Skor konfluensi min untuk Telegram rencana (1–100)${inp("rt-tgps",CFG.tgPlanScore)}</label>
-    <label>Broker favorit (kode, pisah koma)${inp("rt-fav",CFG.favBrk,"type=\"text\" placeholder=\"YP, PD, CC\"")}</label>
-    ${ck("rt-favalert",CFG.favAlert)}Alert ⭐ bila broker favorit masuk Top 3 beli</label>
-    <label>Modal trading (Rp; 0 = nonaktif)${inp("rt-modal",CFG.modal)}</label>
-    <label>Risiko per trade (% modal)${inp("rt-risk",CFG.riskPct)}</label>
-    <label>Min kecepatan tape (trx/mnt; 0 = otomatis: batas = persentil ke-20 saham aktif, hanya menandai, tidak menyaring tabel)${inp("rt-minrate",CFG.minRate)}</label>
-    <label>Telegram rencana: min lama bertahan di konfluensi (menit; 0 = nonaktif)${inp("rt-pers",CFG.persMin)}</label>
-    ${ck("rt-sec",CFG.confSec)}Konfluensi: bonus/penalti arah aliran sektor</label>
-    <label>Posisi maks. dibanding nilai transaksi 1 menit (%) — di atasnya ditandai "Posisi besar"${inp("rt-liqpos",CFG.liqPos)}</label>
-    <label>Data harian dianggap tertinggal bila belum ada setelah jam (WIB)${inp("rt-freshh",CFG.freshHour)}</label>
-    ${ck("rt-hover",CFG.hoverPause)}Jeda tabel otomatis saat kursor di atasnya</label>
     ${ck("rt-bday",CFG.bday)}Cadangan broker: pakai Broker Summary harian Stockbit bila running trade tanpa broker</label>
-    ${ck("rt-dg",CFG.digest)}Digest Telegram berkala (konfluensi, momentum, lot besar)</label>
-    <label>Interval digest (menit, min 5)${inp("rt-dgmin",CFG.digestMin)}</label>
-    <label>Jumlah saham di digest (1–10)${inp("rt-dgn",CFG.digestN)}</label>
-    ${ck("rt-dgc",CFG.digestClose)}Kirim juga ringkasan penutupan (15:50 WIB)</label>
+    <label class="ex-wide">Endpoint REST${inp("rt-url",CFG.url,"type=\"text\"")}</label>
+    <label>Data harian dianggap tertinggal bila belum ada setelah jam (WIB)${inp("rt-freshh",CFG.freshHour)}</label>
+    <div class="ex-wide rt-gh"><b>Tampilan &amp; penyimpanan</b></div>
+    ${ck("rt-hover",CFG.hoverPause)}Jeda tabel otomatis saat kursor di atasnya</label>
     ${ck("rt-cloud",CFG.cloud)}Simpan ringkasan harian ke Supabase otomatis</label>
     <label>Interval simpan (menit, min 5)${inp("rt-cloudmin",CFG.cloudMin)}</label>
-    <label>Biaya jual-beli bolak-balik (%) untuk analisa hit-rate${inp("rt-cost",CFG.cost)}</label>
-    <label>Min jumlah transaksi (filter tidak likuid)${inp("rt-mt",CFG.minTrades)}</label>
-    ${ck("rt-own",CFG.onlyOwn)}Hanya Watchlist/Posisi ⭐</label>
-    ${ck("rt-bull",CFG.onlyBull)}Hanya trend Bullish di Screener 📈</label>
-    <label class="ex-wide">Endpoint REST${inp("rt-url",CFG.url,"type=\"text\"")}</label>
+      </div>
+    </div>
   </div>
-  <button class="ex-btn ${RT.on?"":"pri"}" data-act="rtToggle">${RT.on?"⏸ Berhenti":"▶ Mulai"}</button>
+  <div id="rtToolsBody" class="rt-tools" style="display:${RT.toolsOpen?"flex":"none"}">
   <button class="ex-btn" data-act="rtReset">🗑 Kosongkan data</button>
   <button class="ex-btn" data-act="rtTest">🔔 Tes alert</button>
-  <div class="rt-tools">
-    <label>🔍 Cari ticker <input id="rtq" type="text" placeholder="BBCA, GO" value="${E(RT.q)}"></label>
-    <label title="Sama dengan Pengaturan → Min lot per transaksi. Berlaku untuk semua tabel; 0 = semua ukuran lot">📏 Min lot/transaksi <input id="rtml" type="number" min="0" step="10" value="${CFG.minLot||0}" style="width:90px"></label>
-    <label>🔎 Detail saham <input id="rtsel" type="text" placeholder="BBRI" value="${E(RT.sel)}"></label>
-    <button id="rtFreezeBtn" class="ex-btn${RT.frozen?" pri":""}" data-act="rtFreeze" title="Tahan tampilan tabel (data tetap direkam)">${RT.frozen?"▶ Lanjutkan tampilan":"⏸ Jeda tampilan"}</button>
     <button class="ex-btn" data-act="rtTokSync" title="Ambil token Stockbit terbaru dari Supabase (diisi extension Chrome)">🔄 Sinkron token</button>
-    <button class="ex-btn" data-act="rtColBtn">🧩 Atur kolom</button>
+    <button class="ex-btn rt-lk" data-act="rtColBtn">🧩 Atur kolom</button>
     <button class="ex-btn" data-act="rtExpDl" title="Unduh semua tabel yang tampil sebagai satu file CSV">💾 Unduh semua (CSV)</button>
     <button class="ex-btn" data-act="rtExpXlsx" title="Unduh semua tabel yang tampil sebagai file Excel, satu sheet per tabel">📗 Unduh Excel (per sheet)</button>
     <button class="ex-btn" data-act="rtExpCopy">📋 Salin semua</button>
     <button class="ex-btn" data-act="rtDigestNow" title="Kirim ringkasan sekarang ke Telegram (perlu Bot Token & Chat ID di Pengaturan)">📨 Kirim digest sekarang</button>
-    <label>⚖️ Buy/Sell <select id="rtmode"><option value="win"${RT.mode==="win"?" selected":""}>Jendela akumulasi</option><option value="cum"${RT.mode==="cum"?" selected":""}>Sejak Mulai (hari ini)</option></select></label>
-    <label>📈 Analisa sinyal per <select id="rtgb">${Object.keys(GB).map(k=>`<option value="${k}"${RT.gb===k?" selected":""}>${GB[k]}</option>`).join("")}</select></label>
-    <label><input type="checkbox" id="rtmo"${RT.momOnly?" checked":""} style="width:auto"> Buy/Sell: hanya yang ada momentum</label>
-    <label><input type="checkbox" id="rtdv"${RT.dvOnly?" checked":""} style="width:auto"> Buy/Sell: hanya yang ada divergensi</label>
-    <label><input type="checkbox" id="rtsc"${RT.scOnly?" checked":""} style="width:auto"> Buy/Sell: hanya yang lolos preset</label>
-    <label><input type="checkbox" id="rtbig"${RT.bigOnly?" checked":""} style="width:auto"> Tape: hanya lot besar</label>
-  </div></div>
-  <div class="ex-card" id="rtColCard" style="display:none"></div>
+    <label class="rt-lk">⚖️ Buy/Sell <select id="rtmode"><option value="win"${RT.mode==="win"?" selected":""}>Jendela akumulasi</option><option value="cum"${RT.mode==="cum"?" selected":""}>Sejak Mulai (hari ini)</option></select></label>
+    <label class="rt-lk">📈 Analisa sinyal per <select id="rtgb">${Object.keys(GB).map(k=>`<option value="${k}"${RT.gb===k?" selected":""}>${GB[k]}</option>`).join("")}</select></label>
+    <label class="rt-lk"><input type="checkbox" id="rtmo"${RT.momOnly?" checked":""} style="width:auto"> Buy/Sell: hanya yang ada momentum</label>
+    <label class="rt-lk"><input type="checkbox" id="rtdv"${RT.dvOnly?" checked":""} style="width:auto"> Buy/Sell: hanya yang ada divergensi</label>
+    <label class="rt-lk"><input type="checkbox" id="rtsc"${RT.scOnly?" checked":""} style="width:auto"> Buy/Sell: hanya yang lolos preset</label>
+    <label class="rt-lk"><input type="checkbox" id="rtbig"${RT.bigOnly?" checked":""} style="width:auto"> Tape: hanya lot besar</label>
+  </div>
+</div>
+<div class="ex-card" id="rtColCard" style="display:none"></div>
+<div class="rt-lk">
   ${guideHtml()}
   <details class="ex-card"><summary style="cursor:pointer"><b>🎚 Kalibrasi dengan Stockbit</b> <span class="ex-mut">— bandingkan angka Buy/Sell satu saham dengan Stockbit</span></summary>
     <div class="ex-mut" style="margin:8px 0;line-height:1.55">Buka Running Trade/ringkasan Stockbit untuk satu saham dan jendela waktu yang sama, isi angkanya di sini (format Stockbit boleh: 8,07 M = miliar, 500 jt, 250 rb), lalu klik Bandingkan. Aplikasi menampilkan selisihnya dan kemungkinan penyebabnya.</div>
@@ -950,7 +977,8 @@ function view(){
       <label>Riwayat <select id="rth-n">${[5,10,20,60].map(m=>`<option value="${m}"${+(RT.hq.n||10)===m?" selected":""}>${m} hari</option>`).join("")}</select></label>
       <button class="ex-btn pri" data-act="rtHistLoad">📅 Muat riwayat saham</button><button class="ex-btn" data-act="rtStreak">🔥 Cari net buy beruntun</button><button class="ex-btn" data-act="rtCloudSave">☁️ Simpan hari ini sekarang</button></div>
     <div id="rtCloudSt" class="ex-mut" style="margin-top:6px"></div><div id="rtHistRes"></div></details>
-  <div id="rtDyn"></div>`;
+</div>
+<div id="rtDyn"></div></div>`;
 }
 function tbl(head,rows,empty){
   return rows.length?`<div class="ex-wrap"><table class="ex-tbl"><thead><tr>${head.map(h=>`<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`
@@ -966,7 +994,7 @@ function stbl(id,cols,rows,empty,o){
     data=rows.slice().sort((a,b)=>{ const x=k(a),y=k(b); const r=(typeof x==="string"||typeof y==="string")?String(x==null?"":x).localeCompare(String(y==null?"":y)):((x==null||isNaN(x)?-1e18:x)-(y==null||isNaN(y)?-1e18:y)); return r*c.d; }); }
   const fullRows=data; if(o.max) data=data.slice(0,o.max);
   RT.colReg[id]=cols.map(h=>h.h); RT.tblData[id]={cols,rows:fullRows.slice(0,5000)};
-  const hid=hidOf(id), vis=cols.map((h,i)=>({h,i})).filter(x=>x.i===0||hid.indexOf(x.h.h)<0);   // kolom pertama selalu tampil
+  const hid=hidOf(id), core=(RT.view!=="lengkap"&&o.core)?o.core:null, vis=cols.map((h,i)=>({h,i})).filter(x=>x.i===0||(core?core.indexOf(x.h.h)>=0:hid.indexOf(x.h.h)<0));   // Ringkas: hanya kolom inti; Lengkap: semua kecuali yang disembunyikan pengguna   // kolom pertama selalu tampil
   const head=vis.map(({h,i})=>{ const on=c&&c.i===i;
     return `<th${h.k?` class="rt-th" data-rt-sort="${id}|${i}"${h.s?"":" data-rt-num=\"1\""} title="Klik untuk urutkan"`:""}>${h.h}${on?(c.d<0?" ▼":" ▲"):""}</th>`; }).join("");
   let bad=0; const cell=(h,r)=>{ let v; try{ v=h.r(r); }catch(e){ bad++; return "-"; } if(typeof v==="string"&&/\bNaN\b|Infinity|undefined/.test(v.replace(/<[^>]*>/g,""))){ bad++; return "-"; } return v; };
@@ -1627,7 +1655,8 @@ function dyn(){
   const el=document.getElementById("rtDyn"); if(!el) return;
   const dOld=el.querySelector("details"); if(dOld) RT.diagOpen=dOld.open;
   const sc={}; Array.from(el.querySelectorAll(".ex-wrap")).forEach(w=>{ const k=w.getAttribute("data-rt-w"); if(k) sc[k]={x:w.scrollLeft,y:w.scrollTop}; });
-  const now=Date.now(), s=RT.st;
+  const now=Date.now(), s=RT.st, rk=RT.view!=="lengkap";
+  RT.tblData={}; RT.colReg={};      // hanya tabel yang tampil di mode ini yang boleh ikut diekspor / diatur kolomnya
   const fqBase=a=>qOk(a.tk);
   const fq=a=>fqBase(a)&&okRow(a)&&secPass(a.tk);
   const fz=a=>fq(a)&&zoneOk(a.tk)&&liqOk(a.tk);          // fq + filter zona entri/R:R (aktif bila dicentang di pengaturan)
@@ -1737,8 +1766,8 @@ function dyn(){
     <div class="rt-tools" style="margin:0 0 6px"><button class="ex-btn${RT.cmb==="all"?" pri":""}" data-act="rtCmb_all">Semua (${cmN.all})</button><button class="ex-btn${RT.cmb==="B"?" pri":""}" data-act="rtCmb_B">🟢 Akumulasi (${cmN.B})</button><button class="ex-btn${RT.cmb==="S"?" pri":""}" data-act="rtCmb_S">🔴 Distribusi (${cmN.S})</button>
       <label><input type="checkbox" id="rtcmlive"${RT.cmLive?" checked":""} style="width:auto"> Hanya yang masih hidup</label>
       <button class="ex-btn${RT.frozen?" pri":""}" data-act="rtFreeze" title="Tahan tampilan supaya bisa dibaca tenang (data tetap direkam)">${RT.frozen?"▶ Lanjutkan tampilan":"⏸ Jeda tampilan"}</button></div>
-    <div class="ex-mut" style="font-size:12px;line-height:1.5;margin-bottom:6px">Combo = transaksi berturut-turut searah di satu saham (minimal ${CFG.comboMin}; transaksi di bawah Min lot tidak dihitung dan tidak memutus). <b>Baris berdenyut hijau</b> = combo beli masih hidup, <b>merah</b> = combo jual; angka combo memantul saat baru bertambah. <b>JUMBO</b> = transaksi bernilai besar; <b>FREQ</b> = frekuensi tinggi; <b>RECEH</b> = ramai tapi kecil-kecil (ciri ritel, sering di puncak). Konfirmasi yang meyakinkan: combo beli panjang + ada JUMBO + di area support. Tanda mundur: ramai tapi receh, atau combo jual hidup saat Anda sudah pegang.</div>
-    ${stbl("rtcmb",cmC,CM,"Belum ada combo ≥ "+CFG.comboMin+" transaksi beruntun"+(RT.cmb!=="all"||RT.cmLive?" untuk filter ini":"")+". Turunkan \"Combo: min transaksi beruntun\" di Pengaturan atau tunggu data terkumpul.",{max:40,cls:a=>a.alive?"rt-cmb-"+a.side:""})}
+    ${rk?`<div class="ex-mut" style="font-size:12px;margin-bottom:6px">🟢 berdenyut = combo beli masih hidup · 🔴 = combo jual · <b>JUMBO</b> = uang besar · <b>RECEH</b> = ramai tapi kecil-kecil (ritel).</div>`:`<div class="ex-mut" style="font-size:12px;line-height:1.5;margin-bottom:6px">Combo = transaksi berturut-turut searah di satu saham (minimal ${CFG.comboMin}; transaksi di bawah Min lot tidak dihitung dan tidak memutus). <b>Baris berdenyut hijau</b> = combo beli masih hidup, <b>merah</b> = combo jual; angka combo memantul saat baru bertambah. <b>JUMBO</b> = transaksi bernilai besar; <b>FREQ</b> = frekuensi tinggi; <b>RECEH</b> = ramai tapi kecil-kecil (ciri ritel, sering di puncak). Konfirmasi yang meyakinkan: combo beli panjang + ada JUMBO + di area support. Tanda mundur: ramai tapi receh, atau combo jual hidup saat Anda sudah pegang.</div>`}
+    ${stbl("rtcmb",cmC,CM,"Belum ada combo ≥ "+CFG.comboMin+" transaksi beruntun"+(RT.cmb!=="all"||RT.cmLive?" untuk filter ini":"")+". Turunkan \"Combo: min transaksi beruntun\" di Pengaturan atau tunggu data terkumpul.",{max:40,cls:a=>a.alive?"rt-cmb-"+a.side:"",core:["Combo","Frek/mnt","Avg lot","Nilai","Jumbo","Harga","Status"]})}
     <div style="margin:12px 0 0"><b>🏆 Emiten teraktif</b> <span class="ex-mut">— nilai transaksi sejak Mulai, dengan arah beli/jual${CFG.minLot>0?" (lot ≥ "+fpx(CFG.minLot)+")":""}</span></div>${actHtml}</div>`;
   const rpC=[{h:"Ticker",s:1,k:a=>a.tk,r:a=>tkc(a.tk)},{h:"Sisi",s:1,k:a=>a.side,r:a=>`<span class="${a.side==="B"?"ex-up":"ex-dn"}">${a.side==="B"?"HAKA":"HAKI"}</span>`},{h:"Lot / order",k:a=>a.lot,r:a=>fpx(a.lot)},
     {h:"Berulang (kali)",k:a=>a.n,r:a=>a.n},{h:"Total lot",k:a=>a.tl,r:a=>fpx(a.tl)},{h:"Total nilai",k:a=>a.v,r:a=>fv(a.v)},{h:"Broker",s:1,k:a=>a.br,r:a=>a.br?`<b>${E(a.br)}</b>`:"-"},
@@ -1775,7 +1804,7 @@ function dyn(){
   const gi=RT.gainInfo||{noRef:0,total:0}, g5=G.filter(a=>a.gain>=5).length, g10=G.filter(a=>a.gain>=10).length, gH=G.filter(a=>a.hk&&a.hk.bv>a.hk.sv).length;
   const prevTxt=PREV.for===(RT.cumDay||dayOf(now))&&PREV.m.size?`close kemarin: ${E(PREV.day)} (${PREV.m.size} saham)`:PREV.busy?"memuat penutupan kemarin…":PREV.err?`<span class="ex-dn">gagal memuat penutupan kemarin: ${E(PREV.err)}</span>`:(typeof cloudOk!=="function"||!cloudOk())?"Supabase belum terhubung — close kemarin dari Screener (perkiraan)":"menunggu data penutupan kemarin";
   const flowTxt=CFG.gainFlow==="haka"?"hanya yang lolos tabel 🔥 HAKA, urut nilai HAKA":CFG.gainFlow==="net"?"hanya yang net beli (HAKA > HAKI, jendela "+CFG.hakaWin+" mnt)":"semua yang naik";
-  const gainCard=`<div class="ex-card"><h3>📈 Naik ${CFG.gainMin>0?"≥ "+CFG.gainMin+"% ":""}vs ${baseTxt} (${G.length} saham)</h3>
+  const gainCard=rk?"":`<div class="ex-card"><h3>📈 Naik ${CFG.gainMin>0?"≥ "+CFG.gainMin+"% ":""}vs ${baseTxt} (${G.length} saham)</h3>
     <div class="ex-chips"><span class="ex-chip">Naik: <b>${G.length}</b>${G.length?` · net beli ${gH}`:""}</span>${CFG.gainMin<5?`<span class="ex-chip">≥ 5%: ${g5}</span>`:""}${CFG.gainMin<10?`<span class="ex-chip">≥ 10%: ${g10}</span>`:""}<span class="ex-chip">Aliran: ${flowTxt}</span>${(()=>{ const ih=ihsgNow(); if(!ih) return `<span class="ex-chip" title="Butuh tabel market_index (diisi Edge Function fetch-ihsg-index) atau Supabase terhubung">IHSG: belum ada data</span>`; const ag=ih.upd?Math.round((now-ih.upd)/60000):null; return `<span class="ex-chip" title="Dari tabel market_index. RS vs IHSG = gain saham − perubahan IHSG.">IHSG: <b class="${ih.pct>=0?"ex-up":"ex-dn"}">${pctS(ih.pct)}</b>${ag!=null?` · ${ag>20?"<span class=\"ex-dn\">":""}update ${ag} mnt lalu${ag>20?" (basi)</span>":""}`:""}</span>`; })()}<span class="ex-chip" title="Pemindai kuotasi: harga per saham lewat endpoint orderbook Stockbit, bergiliran">Pindai kuotasi: ${CFG.qscan?(QS.ok?`aktif · ${QS.m.size} saham terbaca · ${QS.sweeps}× sapuan${QS.err?` · ${QS.err} gagal`:""}`:(QS.err?`<span class="ex-dn">gagal: ${E(QS.errMsg)}</span>`:"aktif · menunggu data")):"mati"}</span><span class="ex-chip">${prevTxt}</span>${gi.noRef?`<span class="ex-chip" title="Saham yang sudah bertransaksi hari ini tetapi ${baseTxt}-nya tidak ditemukan, jadi gain-nya tidak bisa dihitung dan tidak ditampilkan.">${gi.noRef} dari ${gi.total} saham tanpa acuan</span>`:""}</div>
     <div style="margin:6px 0"><button class="ex-btn" data-act="rtQsTest" title="Ambil 1 saham (BBCA) dari endpoint orderbook Stockbit dan tampilkan hasil bacaan harga/close kemarin/open">🔬 Tes pemindai kuotasi (1 saham)</button>${QS.test?` <span class="${QS.test.ok?"ex-up":"ex-dn"}">${E(QS.test.msg)}</span>`:""}</div>
     ${QS.sample?`<details style="margin:4px 0"><summary class="ex-mut">JSON mentah contoh kuotasi (kirim ke chat bila angka tidak terbaca)</summary><pre style="white-space:pre-wrap;word-break:break-all;font-size:11px;max-height:160px;overflow:auto">${E(QS.sample)}</pre></details>`:""}
@@ -1789,7 +1818,7 @@ function dyn(){
     {h:"Gain maks",k:a=>a.mx,r:a=>`<span class="ex-up">${pctS(a.mx)}</span>`},
     {h:"HAKA maks",k:a=>a.hk,r:a=>a.hk?fv(a.hk):"-"}];
   const ownGH=X.ownTickers(), ghRows=gHistRows().filter(r=>passTk(r.tk,1e9,ownGH,{zone:false}));
-  const ghCard=`<div class="ex-card"><h3>📆 Riwayat gainer harian (naik ≥ 2% vs close kemarin)</h3>
+  const ghCard=rk?"":`<div class="ex-card"><h3>📆 Riwayat gainer harian (naik ≥ 2% vs close kemarin)</h3>
     <div class="ex-chips"><span class="ex-chip">Hari ini tercatat: <b>${RT.gd&&RT.gd.day===RT.cumDay?RT.gd.m.size:0}</b> saham</span>${RT.gHist?`<span class="ex-chip">${RT.gHist.rows.length} baris / ${RT.gHist.days} hari dimuat dari Supabase</span>`:""}${RT.gdAt?`<span class="ex-chip">Tersimpan ${new Date(RT.gdAt).toLocaleTimeString("id-ID")}</span>`:""}${RT.gdErr?`<span class="ex-chip"><span class="ex-dn">${E(RT.gdErr)}</span></span>`:""}</div>
     <div style="margin:6px 0"><button class="ex-btn" data-act="rtGhLoad" title="Baca riwayat 30 hari terakhir dari tabel running_trade_gainers">⬇ Muat riwayat</button> <button class="ex-btn" data-act="rtGhSave" title="Simpan gainer hari ini ke Supabase sekarang (otomatis tiap 5 menit saat merekam)">💾 Simpan sekarang</button></div>
     ${stbl("rtgh",ghC,ghRows,"Belum ada riwayat. Tekan Muat riwayat (butuh tabel running_trade_gainers — jalankan sql/07_running_trade_gainers.sql sekali di Supabase).",{max:60})}
@@ -1800,7 +1829,7 @@ function dyn(){
     {h:"Jumlah gainer",k:a=>a.n,r:a=>a.n},{h:"Rata-rata gain",k:a=>a.avg,r:a=>`<span class="ex-up">${pctS(a.avg)}</span>`},
     {h:"Total HAKA",k:a=>a.hk,r:a=>a.hk?fv(a.hk):"-"},{h:"Net beli",k:a=>a.nb,r:a=>`${a.nb} / ${a.n}`},
     {h:"Gainer teratas",s:1,k:a=>a.L.map(x=>x.tk).join(" "),r:a=>a.L.map(x=>`<b class="rt-tk" data-rt-full="${E(x.tk)}">${E(x.tk)}</b> ${pctS(x.gain)}`).join("<br>")}];
-  const gsCard=G.length?`<div class="ex-card"><h3>🏭 Gainer per sektor (dari tabel Naik di atas)</h3>
+  const gsCard=(!rk&&G.length)?`<div class="ex-card"><h3>🏭 Gainer per sektor (dari tabel Naik di atas)</h3>
     ${stbl("rtgs",gsC,gsRows,"",{max:30})}
     <div class="ex-mut" style="margin-top:6px;line-height:1.55">Menunjukkan apakah kenaikan terkonsentrasi di satu sektor (kuat bila banyak saham, HAKA besar, dan net beli merata) atau hanya satu-dua saham. Mengikuti ambang dan syarat aliran Tabel Gain; klik nama sektor untuk menyaring semua tabel.</div></div>`:"";
   const CF=confList().filter(fz);
@@ -1817,15 +1846,23 @@ function dyn(){
   const tape=[]; for(let i=RT.trades.length-1;i>=0&&tape.length<60;i--){ const x=RT.trades[i]; if(!fq(x)||!symOkF(x.tk)||(CFG.minLot&&x.lot<CFG.minLot)) continue; const y=withTier(x); if(RT.bigOnly&&!y.tier) continue; tape.push(y); }
   const bigFrom=now-CFG.accWin*60000, bigs=[]; for(let i=RT.trades.length-1;i>=0&&bigs.length<150;i--){ const x=RT.trades[i]; if(x.ts<bigFrom) continue; if(!fq(x)||!symOkF(x.tk)||(CFG.minLot&&x.lot<CFG.minLot)) continue; const y=withTier(x); if(y.tier) bigs.push(y); }
   const cnt3=bigs.filter(x=>x.tier>=3).length, cnt2=bigs.filter(x=>x.tier===2).length;
-  el.innerHTML=`<div class="ex-card"><div class="ex-mut">
-    ${RT.on?"🟢 Merekam":"⚪ Berhenti"}${RT.frozen?" · ⏸ <b>Tampilan dibekukan</b> (data tetap direkam)":""}${s.open===false?` · 🔒 Pasar tutup (data terakhir ${E(s.dataDate||"-")})`:""}${lagTxt}${tokTxt} · WS: ${s.frames} frame (${s.parsed} terbaca, ${s.unparsed} tidak terbaca${s.quote?", "+s.quote+" mirip kuotasi ditolak":""}) · REST: ${s.rest} baris${CFG.rest?` (${CFG.feed?"seluruh pasar"+(s.watch?" + "+s.watch+" ticker bergiliran":""):s.watch?s.watch+" ticker bergiliran":"seluruh pasar"})`:""}${s.restAt?" · terakhir "+new Date(s.restAt).toLocaleTimeString("id-ID"):""}
-    · ${s.trades} transaksi di memori (${s.trades?Math.round(s.brk/s.trades*100):0}% bertanda broker)${s.restored?` (${s.restored} dipulihkan)`:""}${s.est?` (${s.est} sisi ditebak ~)`:""}${s.dup?` · ${s.dup} duplikat WS/REST dibuang`:""} · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""}</div>
-    ${s.symBad>s.symOk?`<div class="ex-warn" style="margin-top:6px">Filter symbols[] tampaknya diabaikan Stockbit (respons berisi saham lain), jadi pemantauan per ticker tidak efektif. Kosongkan Ticker otomatis/manual untuk memakai seluruh pasar, atau kirim contoh respons ke chat.</div>`:""}${s.restErr?`<div class="ex-warn" style="margin-top:6px">REST: ${E(s.restErr)}</div>`:""}${s.trades>=30&&!s.brk?`<div class="ex-warn" style="margin-top:6px">Running trade tidak membawa kode broker (0 dari ${s.trades} transaksi), jadi kolom Beli → Jual, tabel Bandar, dan Asing kosong. ${CFG.bday?(RT.bdErr?`Cadangan Broker Summary harian gagal: <b>${E(RT.bdErr)}</b> — cek Token dan Endpoint Broker Summary di Pengaturan. `:`Cadangan aktif: <b>Broker Summary harian Stockbit</b> dipakai untuk kolom Top 3 broker (bertanda "harian"), sinyal 🐋 dan 🌍 (${Array.from(RT.bday.values()).filter(e=>e.ok).length} saham terambil). `):"Cadangan Broker Summary harian dimatikan di pengaturan. "} Nama field baris REST: <b>${E(RT.restKeys.join(", ")||"-")}</b>. Kirim isi Diagnostik (📋 Salin diagnostik) ke chat bila field broker ada tetapi namanya belum dikenali.</div>`:""}${fltChip}${secNote}${tokWarn}${lagWarn}${covWarn}${feedWarn}${warn}</div>
-  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${comboHtml}
+  const radarHtml=`
   <div class="ex-card"><h3>🎯 Konfluensi — saham dengan banyak sinyal sekaligus (${CFG.accWin} menit terakhir, ${CF.length} saham)</h3>
-    ${stbl("rtcf",cfC.concat(xC),CF,"Belum ada saham dengan "+CFG.confMin+"+ sinyal. Turunkan \"Min jumlah sinyal konfluensi\" atau tunggu data terkumpul.",{max:30})}
-    <div class="ex-mut" style="margin-top:6px">Skor 0–100 dari 8 sinyal: 🔥 HAKA (20), 🧲 Akumulasi (12–20), 🐘 Lot besar (15, net lot besar positif), 🧬 Screener (5–15, Smart Pick/Bullish/Keyakinan/Watchlist), 🐋 Broker dominan (10), 🚀 Momentum (10), 🌍 Asing net beli (5), 🕵 Akumulasi tersembunyi (5). Penalti: ⚠ Distribusi −20, 🔻 Mulai dilepas −20, net jual −10. Penyesuaian skor Screener (bisa dimatikan di pengaturan, hanya untuk saham yang sudah lolos min sinyal): teknikal ≥ 70% +5 / &lt; 40% −5, fundamental ≥ 70% +5 / &lt; 35% −10; arah sektor: % Buy ≥ 55 dan net beli +5, &lt; 45 −5 (min 3 saham aktif di sektor). Sinyal broker/asing butuh data yang membawa kode broker. Ini alat penyaring, bukan rekomendasi beli: cek chart dan Detail Emiten sebelum bertindak.</div></div>
-  ${gainCard}
+    ${stbl("rtcf",cfC.concat(xC),CF,"Belum ada saham dengan "+CFG.confMin+"+ sinyal. Turunkan \"Min jumlah sinyal konfluensi\" atau tunggu data terkumpul.",{max:30,core:["Skor","Sinyal yang terpenuhi","Harga","Δ%","Net nilai","% Buy","Status zona"]})}
+    <div class="ex-mut rt-lk" style="margin-top:6px">Skor 0–100 dari 8 sinyal: 🔥 HAKA (20), 🧲 Akumulasi (12–20), 🐘 Lot besar (15, net lot besar positif), 🧬 Screener (5–15, Smart Pick/Bullish/Keyakinan/Watchlist), 🐋 Broker dominan (10), 🚀 Momentum (10), 🌍 Asing net beli (5), 🕵 Akumulasi tersembunyi (5). Penalti: ⚠ Distribusi −20, 🔻 Mulai dilepas −20, net jual −10. Penyesuaian skor Screener (bisa dimatikan di pengaturan, hanya untuk saham yang sudah lolos min sinyal): teknikal ≥ 70% +5 / &lt; 40% −5, fundamental ≥ 70% +5 / &lt; 35% −10; arah sektor: % Buy ≥ 55 dan net beli +5, &lt; 45 −5 (min 3 saham aktif di sektor). Sinyal broker/asing butuh data yang membawa kode broker. Ini alat penyaring, bukan rekomendasi beli: cek chart dan Detail Emiten sebelum bertindak.</div></div>`;
+  const lotHtml=`
+  <div class="ex-card"><h3>🐘 Lot besar (${CFG.accWin} menit terakhir) — ${bigs.length} transaksi${cnt3||cnt2?` (${cnt3} mega, ${cnt2} jumbo)`:""}</h3>
+    <div class="ex-mut rt-leg" style="margin-bottom:6px"><span class="rt-l1" style="background:rgba(250,204,21,.3)">🐘 BESAR ≥ batas</span><span style="background:rgba(251,146,60,.4)">🐘🐘 JUMBO ≥ 3×</span><span style="background:rgba(239,68,68,.5)">🐘🐘🐘 MEGA ≥ 10×</span> Batas = "Transaksi besar ≥ (jt Rp)" × pengali likuiditas, atau "Lot besar ≥" bila diisi.</div>
+    ${stbl("rtb",trCols,bigs,"Belum ada transaksi lot besar di jendela ini.",{max:60,cls:x=>tcls(x.tier),core:["Ticker","Harga","Lot","Nilai","Sisi","Level"]})}</div>`;
+  const connFull=`    ${RT.on?"🟢 Merekam":"⚪ Berhenti"}${RT.frozen?" · ⏸ <b>Tampilan dibekukan</b> (data tetap direkam)":""}${s.open===false?` · 🔒 Pasar tutup (data terakhir ${E(s.dataDate||"-")})`:""}${lagTxt}${tokTxt} · WS: ${s.frames} frame (${s.parsed} terbaca, ${s.unparsed} tidak terbaca${s.quote?", "+s.quote+" mirip kuotasi ditolak":""}) · REST: ${s.rest} baris${CFG.rest?` (${CFG.feed?"seluruh pasar"+(s.watch?" + "+s.watch+" ticker bergiliran":""):s.watch?s.watch+" ticker bergiliran":"seluruh pasar"})`:""}${s.restAt?" · terakhir "+new Date(s.restAt).toLocaleTimeString("id-ID"):""}
+    · ${s.trades} transaksi di memori (${s.trades?Math.round(s.brk/s.trades*100):0}% bertanda broker)${s.restored?` (${s.restored} dipulihkan)`:""}${s.est?` (${s.est} sisi ditebak ~)`:""}${s.dup?` · ${s.dup} duplikat WS/REST dibuang`:""} · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""}`;
+  const statCompact=`${RT.on?"🟢 Merekam":"⚪ Berhenti"}${RT.frozen?" · ⏸ <b>Tampilan dibekukan</b>":""}${s.open===false?` · 🔒 Pasar tutup (data terakhir ${E(s.dataDate||"-")})`:""}${lagTxt}${tokTxt} · ${fpx(s.trades)} transaksi · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""} <button class="ex-btn" data-act="rtConn" style="font-size:11px;padding:1px 8px" title="Frame WebSocket, baris REST, duplikat, persen transaksi bertanda broker">${RT.connOpen?"▾":"▸"} detail koneksi</button>`;
+  const statHtml=rk?`<div class="ex-mut">${statCompact}${RT.connOpen?`<div style="margin-top:6px">${connFull}</div>`:""}</div>`:`<div class="ex-mut">${connFull}</div>`;
+  const flowHint=rk?`<div class="rt-flow ex-mut"><b>Cara pakai:</b> ① <b>Radar</b> = saham yang banyak sinyalnya → ② <b>Combo</b> = apakah benar-benar sedang dibeli sekarang → ③ <b>Lot besar</b> = ada uang besar? Perlu lebih dalam (HAKA, bandar, asing, sektor, gain)? Pilih tampilan <b>Lengkap</b>.</div>`:"";
+  el.innerHTML=`${flowHint}<div class="ex-card">${statHtml}
+    ${s.symBad>s.symOk?`<div class="ex-warn" style="margin-top:6px">Filter symbols[] tampaknya diabaikan Stockbit (respons berisi saham lain), jadi pemantauan per ticker tidak efektif. Kosongkan Ticker otomatis/manual untuk memakai seluruh pasar, atau kirim contoh respons ke chat.</div>`:""}${s.restErr?`<div class="ex-warn" style="margin-top:6px">REST: ${E(s.restErr)}</div>`:""}${s.trades>=30&&!s.brk?`<div class="ex-warn" style="margin-top:6px">Running trade tidak membawa kode broker (0 dari ${s.trades} transaksi), jadi kolom Beli → Jual, tabel Bandar, dan Asing kosong. ${CFG.bday?(RT.bdErr?`Cadangan Broker Summary harian gagal: <b>${E(RT.bdErr)}</b> — cek Token dan Endpoint Broker Summary di Pengaturan. `:`Cadangan aktif: <b>Broker Summary harian Stockbit</b> dipakai untuk kolom Top 3 broker (bertanda "harian"), sinyal 🐋 dan 🌍 (${Array.from(RT.bday.values()).filter(e=>e.ok).length} saham terambil). `):"Cadangan Broker Summary harian dimatikan di pengaturan. "} Nama field baris REST: <b>${E(RT.restKeys.join(", ")||"-")}</b>. Kirim isi Diagnostik (📋 Salin diagnostik) ke chat bila field broker ada tetapi namanya belum dikenali.</div>`:""}${fltChip}${secNote}${tokWarn}${lagWarn}${covWarn}${feedWarn}${warn}</div>
+  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${rk?radarHtml+comboHtml+lotHtml:comboHtml+radarHtml}
+  ${rk?"":`  ${gainCard}
   ${gsCard}
   ${ghCard}
   <div class="ex-card"><h3>🔥 Sedang di-HAKA (${CFG.hakaWin} menit terakhir)</h3>${stbl("rth",hC.concat(xC),H,"Belum ada saham yang memenuhi syarat HAKA.")}</div>
@@ -1838,9 +1875,7 @@ function dyn(){
     ${noSec?`<div class="ex-mut">Data sektor belum tersedia: buka/muat data saham di Screener dulu, lalu kembali ke sini.</div>`:`<div style="margin-bottom:6px">${heat}</div>`}
     ${stbl("rtsk",skC,SK,"Belum ada transaksi.",{max:40})}
     <div class="ex-mut" style="margin-top:6px">Jumlah Buy/Sell semua saham aktif per sektor (mengikuti pilihan Buy/Sell: jendela atau sejak Mulai; filter cari ticker ikut berlaku). Warna chip: hijau = % Buy &gt; 50, merah = &lt; 50; makin pekat makin condong. Klik chip atau nama sektor untuk menyaring semua tabel ke sektor itu, klik lagi untuk menghapus. Sektor dengan sedikit saham aktif mudah didominasi satu saham besar — lihat kolom Top net buy/sell.</div></div>
-  <div class="ex-card"><h3>🐘 Lot besar (${CFG.accWin} menit terakhir) — ${bigs.length} transaksi${cnt3||cnt2?` (${cnt3} mega, ${cnt2} jumbo)`:""}</h3>
-    <div class="ex-mut rt-leg" style="margin-bottom:6px"><span class="rt-l1" style="background:rgba(250,204,21,.3)">🐘 BESAR ≥ batas</span><span style="background:rgba(251,146,60,.4)">🐘🐘 JUMBO ≥ 3×</span><span style="background:rgba(239,68,68,.5)">🐘🐘🐘 MEGA ≥ 10×</span> Batas = "Transaksi besar ≥ (jt Rp)" × pengali likuiditas, atau "Lot besar ≥" bila diisi.</div>
-    ${stbl("rtb",trCols,bigs,"Belum ada transaksi lot besar di jendela ini.",{max:60,cls:x=>tcls(x.tier)})}</div>
+  ${lotHtml}
   <div class="ex-card"><h3>🔁 Order berulang — lot sama dari broker sama (${CFG.accWin} menit terakhir, ${RP.length} pola)</h3>
     ${stbl("rtrp",rpC,RP,"Belum ada pola berulang (min 6 kali, lot ≥ 50, nilai total ≥ 2× batas lot besar).",{max:40})}
     <div class="ex-mut" style="margin-top:6px;line-height:1.55">Lot yang persis sama dan berulang dari broker yang sama sering menandakan order besar yang dipecah (iceberg) atau algoritma. 🤖 Teratur = jarak antar transaksi hampir seragam (CV &lt; 0,6). Tanpa kode broker, pola dikelompokkan hanya per saham + sisi + lot, sehingga lebih mudah salah. Ini petunjuk, bukan bukti niat pelakunya.</div></div>
@@ -1854,7 +1889,7 @@ function dyn(){
   <div class="ex-card"><details${RT.diagOpen?" open":""}><summary class="ex-mut" style="cursor:pointer">Diagnostik format data</summary>
     <div class="ex-mut" style="margin:8px 0;line-height:1.55">Contoh frame yang tidak terbaca (maks 5 terakhir). Kalau transaksi tetap 0 padahal frame terus masuk, format WebSocket belum cocok dengan parser; salin contoh ini ke chat supaya parser disesuaikan, atau pakai sumber REST. Kalau transaksi WS tetap 0 padahal frame masuk dan "mirip kuotasi ditolak" besar, matikan opsi "Tolak frame mirip kuotasi".</div>
     <button class="ex-btn" data-act="rtCopyDiag">📋 Salin diagnostik</button>
-    <pre class="mono" style="white-space:pre-wrap;word-break:break-all;font-size:11px">Nama field baris REST: ${E(RT.restKeys.join(", ")||"(belum ada)")}\n\nContoh baris REST (3 pertama):\n${RT.restRaw.length?RT.restRaw.map(E).join("\n\n"):"(belum ada)"}\n\nFrame WS pertama diterima:\n${RT.first.length?RT.first.map(E).join("\n\n"):"(belum ada)"}\n\nTidak terbaca:\n${RT.samples.length?RT.samples.map(E).join("\n\n"):"(belum ada)"}</pre></details></div>`;
+    <pre class="mono" style="white-space:pre-wrap;word-break:break-all;font-size:11px">Nama field baris REST: ${E(RT.restKeys.join(", ")||"(belum ada)")}\n\nContoh baris REST (3 pertama):\n${RT.restRaw.length?RT.restRaw.map(E).join("\n\n"):"(belum ada)"}\n\nFrame WS pertama diterima:\n${RT.first.length?RT.first.map(E).join("\n\n"):"(belum ada)"}\n\nTidak terbaca:\n${RT.samples.length?RT.samples.map(E).join("\n\n"):"(belum ada)"}</pre></details></div>`}`;
   cardBg(el); cloudStUpdate();
   el.querySelectorAll(".ex-wrap").forEach(w=>{ const p=sc[w.getAttribute("data-rt-w")]; if(p){ w.scrollLeft=p.x; w.scrollTop=p.y; } });
   syncBars(el);
@@ -2337,7 +2372,7 @@ function readCfg(){
     feed:g("rt-feed").checked,rejQuote:g("rt-quote").checked,bigAlert:g("rt-balert").checked,momAlert:g("rt-malert").checked,gainAlert:g("rt-galert").checked,confAlert:g("rt-calert").checked,hoverPause:g("rt-hover").checked,cost:Math.max(0,n("rt-cost",0.4)),digest:g("rt-dg").checked,digestMin:Math.max(5,n("rt-dgmin",30)),digestN:Math.max(1,Math.min(10,n("rt-dgn",5))),digestClose:g("rt-dgc").checked,bday:g("rt-bday").checked,cloud:g("rt-cloud").checked,cloudMin:Math.max(5,n("rt-cloudmin",10)),confMin:Math.max(1,Math.min(8,n("rt-cmin",3))),
     pollSec:n("rt-poll",3),auto:g("rt-auto").checked,adapt:g("rt-adapt").checked,perPoll:n("rt-pp",5),refAdvM:n("rt-ref",20),tickers:g("rt-tickers").value.trim(),hakaWin:n("rt-hw",5),accWin:n("rt-aw",15),hakaMinJt:n("rt-hmin",300),
     hakaRatio:n("rt-hr",65),bigJt:n("rt-big",50),accMinJt:n("rt-amin",200),accRatio:n("rt-ar",55),brkMinJt:n("rt-bmin",100),minTrades:n("rt-mt",10),onlyOwn:g("rt-own").checked,onlyBull:g("rt-bull").checked,url:g("rt-url").value.trim()||DEF_URL,
-    minLot:n("rt-minlot",0),comboMin:Math.max(2,n("rt-cmin",5)),comboLive:Math.max(10,n("rt-clive",90)),comboFreq:Math.max(1,n("rt-cfreq",12)),bigLot:n("rt-biglot",0),hakaMinLot:n("rt-hlot",0),accMinLot:n("rt-alot",0),brkMinLot:n("rt-blot",0),pxMin:n("rt-pmin",0),pxMax:n("rt-pmax",0),
+    minLot:n("rt-minlot",0),comboMin:Math.max(2,n("rt-cbmin",5)),comboLive:Math.max(10,n("rt-clive",90)),comboFreq:Math.max(1,n("rt-cfreq",12)),bigLot:n("rt-biglot",0),hakaMinLot:n("rt-hlot",0),accMinLot:n("rt-alot",0),brkMinLot:n("rt-blot",0),pxMin:n("rt-pmin",0),pxMax:n("rt-pmax",0),
     zoneOnly:g("rt-zone").checked,rrMin:Math.max(0,n("rt-rrmin",1.5)),confScr:g("rt-scr").checked,tgPlan:g("rt-tgp").checked,tgPlanScore:Math.max(1,Math.min(100,n("rt-tgps",75))),favBrk:g("rt-fav").value.trim(),favAlert:g("rt-favalert").checked,
     modal:Math.max(0,n("rt-modal",0)),riskPct:Math.max(0,n("rt-risk",1)),minRate:Math.max(0,n("rt-minrate",0)),persMin:Math.max(0,n("rt-pers",0)),confSec:g("rt-sec").checked,liqPos:Math.max(1,n("rt-liqpos",25)),freshHour:Math.max(0,Math.min(24,n("rt-freshh",18))),gainMin:Math.max(0,n("rt-gain",2)),gainBase:g("rt-gbase").value==="open"?"open":"close",gainFlow:["net","haka"].includes(g("rt-gflow").value)?g("rt-gflow").value:"all",qscan:g("rt-qscan").checked,gainRec:g("rt-grec").checked,gAlHaka:Math.max(0,n("rt-galhaka",0)),gAlHigh:Math.max(0,n("rt-galhigh",0)),exitAlert:g("rt-exit").checked,exitDrop:Math.max(0.1,n("rt-exitdrop",2)),autoGh:g("rt-autogh").checked});
   if((CFG.minLot||0)!==ml0){ cumFRebuild(); streakRecalc(); }
@@ -2383,6 +2418,22 @@ X.act("rtCopyMkt",()=>{       // CSV tabel Semua saham sesuai urutan sort yang s
 });
 Object.keys(PRESETS).forEach(k=>X.act("rtPre_"+k,()=>{ readCfg(); applyPreset(PRESETS[k].v,PRESETS[k].n); }));
 Object.keys(GPRE).forEach(k=>X.act("rtGPre_"+k,()=>{ readCfg(); applyGainPreset(k); }));
+function togPanel(key,bodyId,arwId,btnId,showAs){      // buka/tutup panel tanpa render ulang; pilihan disimpan
+  RT[key]=!RT[key]; SV("rt_"+key.toLowerCase(),RT[key]);
+  const b=document.getElementById(bodyId), a=document.getElementById(arwId), t=document.getElementById(btnId);
+  if(b) b.style.display=RT[key]?showAs:"none"; if(a) a.textContent=RT[key]?"▾":"▸"; if(t) t.setAttribute("aria-expanded",RT[key]?"true":"false");
+}
+X.act("rtSetTog",()=>togPanel("setOpen","rtSetBody","rtSetArw","rtSetTog","block"));
+X.act("rtAdvTog",()=>togPanel("advOpen","rtAdvBody","rtAdvArw","rtAdvTog","block"));
+X.act("rtToolsTog",()=>togPanel("toolsOpen","rtToolsBody","rtToolsArw","rtToolsTog","flex"));
+X.act("rtConn",()=>{ RT.connOpen=!RT.connOpen; SV("rt_connopen",RT.connOpen); dyn(); });
+["ringkas","lengkap"].forEach(v=>X.act("rtView_"+v,()=>{
+  RT.view=v; SV("rt_view",v);
+  const r=document.getElementById("rtRoot"); if(r) r.className="rt-v-"+v;
+  document.querySelectorAll('[data-act^="rtView_"]').forEach(b=>b.classList.toggle("pri",b.getAttribute("data-act")==="rtView_"+v));
+  const h=document.getElementById("rtViewHint"); if(h) h.textContent=v==="ringkas"?"Radar → Combo → Lot besar. Pengaturan dan tabel lain disembunyikan.":"Semua tabel, kolom, dan opsi tampil.";
+  dyn();
+}));
 ["all","B","S"].forEach(v=>X.act("rtCmb_"+v,()=>{ RT.cmb=v; SV("rt_cmb",v); dyn(); }));
 X.act("rtPreTog",()=>{        // buka/tutup blok preset tanpa render ulang; pilihan disimpan
   RT.preOpen=!RT.preOpen; SV("rt_preopen",RT.preOpen);
@@ -2471,7 +2522,8 @@ document.addEventListener("click",e=>{
 document.addEventListener("keydown",e=>{ if(e.key==="Escape") scClose(); });
 document.addEventListener("input",e=>{ const t=e.target; if(!t||!t.id) return;
   if(t.id==="rtq"){ RT.q=t.value.trim().toUpperCase(); dyn(); }
-  else if(t.id==="rtml"||t.id==="rt-minlot"){ clearTimeout(RT.mlT); RT.mlT=setTimeout(()=>applyMinLot(t.value),350); }      // berlaku saat mengetik, tidak perlu Enter/keluar dari kolom
+  else if(t.id==="rtml"||t.id==="rt-minlot"){ clearTimeout(RT.mlT); RT.mlT=setTimeout(()=>applyMinLot(t.value),350); }
+  else if(t.id&&t.id.startsWith("rt-")&&t.type==="number"){ clearTimeout(RT.cfT); RT.cfT=setTimeout(readCfg,500); }      // angka lain (harga, ambang, combo, dll.) juga langsung berlaku tanpa Enter      // berlaku saat mengetik, tidak perlu Enter/keluar dari kolom
   else if(t.id.indexOf("rtc-")===0){ RT.cal[t.id.slice(4)]=t.value; SV("rt_cal",RT.cal); }
   else if(t.id==="rth-tk"){ RT.hq.tk=t.value; SV("rt_hq",RT.hq); }
 });
