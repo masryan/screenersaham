@@ -1,184 +1,168 @@
 #!/usr/bin/env node
 // ==========================================================
 // snapshot-sesi.mjs
-// Fitur: "Beli Pagi, Jual Sore" (BPJS)
+// Fitur: "Beli Pagi, Jual Sore" (BPJS) — mengisi tabel `sesi_snapshots`.
 //
-// Beda dengan sync-idx-full.mjs (jalan 1x/hari, EOD penuh dari file IDX),
-// script ini jalan 2x SEHARI dan cuma nangkap 1 harga live per ticker
-// tiap kali jalan — jauh lebih ringan, sumbernya Yahoo Finance batch
-// quote (sama seperti fitur "Live Price" yang sudah dipakai di app.js),
-// jadi TIDAK butuh token Stockbit yang bisa expired.
+//   node snapshot-sesi.mjs pagi [--all] [--dry-run]
+//   node snapshot-sesi.mjs sore [--all] [--dry-run]
 //
-// CARA PAKAI (manual, dari laptop):
-//   node snapshot-sesi.mjs pagi     -> jalankan ~09:05-09:15 WIB
-//   node snapshot-sesi.mjs sore     -> jalankan ~15:40-15:49 WIB
+// OTOMATIS: workflow .github/workflows/snapshot-sesi.yml menjalankannya
+// tiap hari bursa (pagi ±09:15 WIB, sore ±16:10 WIB). Manual dari laptop juga bisa.
 //
-// CARA PAKAI (otomatis, crontab -e; server/laptop HARUS di timezone WIB
-// atau pakai `TZ=Asia/Jakarta` di depan tiap baris):
-//   5 9 * * 1-5   cd /path/ke/app && TZ=Asia/Jakarta node snapshot-sesi.mjs pagi >> logs/sesi-pagi.log 2>&1
-//   45 15 * * 1-5 cd /path/ke/app && TZ=Asia/Jakarta node snapshot-sesi.mjs sore >> logs/sesi-sore.log 2>&1
+// ENV: SUPABASE_URL (otomatis ditambah /rest/v1 bila belum ada), SUPABASE_KEY.
+//      Boleh lewat file .env di folder yang sama.
 //
-// ENV yang dibutuhkan (bisa taruh di .env di folder yang sama, atau
-// export manual sebelum run):
-//   SUPABASE_URL   -> https://xxxx.supabase.co/rest/v1   (SAMA dengan yang
-//                      dipakai app.js — kalau punyamu belum ada "/rest/v1"
-//                      di belakang, script ini otomatis nambahin)
-//   SUPABASE_KEY   -> anon/service key yang sama dengan yang dipakai app.js
+// SUMBER TICKER: tabel `watchlists`; bila kosong → semua ticker di `stocks`.
+//      `--all` memaksa semua ticker di `stocks`.
 //
-// SUMBER TICKER: default ambil dari tabel `watchlists` (supaya hemat
-// request & rate-limit Yahoo). Kalau watchlist kosong, fallback ke SEMUA
-// ticker di tabel `stocks`. Bisa dipaksa pakai semua ticker dengan flag:
-//   node snapshot-sesi.mjs pagi --all
+// YANG DIJAGA (supaya statistik riwayat BPJS tidak tercemar):
+//   • Yahoo Finance meminta cookie + crumb → diambil otomatis, diulang sekali bila kedaluwarsa.
+//   • Hanya harga yang transaksi terakhirnya HARI INI (WIB) yang disimpan. Saat bursa libur atau
+//     saham belum transaksi, barisnya dilewati, sehingga tidak ada "return 0%" palsu.
+//   • Pagi: transaksi terakhir harus ≥ 09:00 WIB (bukan data pra-pembukaan). Sore: ≥ 15:00 WIB.
+//   • Jam yang disimpan (captured_*_at) = jam transaksi terakhir menurut Yahoo, BUKAN jam skrip jalan.
+//     Harga saham BEI di Yahoo tertunda ±10–20 menit, jadi jam itu yang jujur.
+//   • Gagal menulis / Yahoo menolak semua permintaan → keluar dengan kode 1 (job Actions merah).
 // ==========================================================
 
 import { readFileSync, existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
-// --- load .env sederhana (tanpa dependency dotenv) ---
-if (existsSync("./.env")) {
-  const envText = readFileSync("./.env", "utf8");
-  for (const line of envText.split("\n")) {
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+const BATCH = 40;
+const MIN_PAGI = 9 * 60;      // 09:00 WIB
+const MIN_SORE = 15 * 60;     // 15:00 WIB
+
+export function loadDotEnv(env = process.env, file = "./.env") {
+  if (!existsSync(file)) return;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
     const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*)\s*$/);
-    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    if (m && !env[m[1]]) env[m[1]] = m[2].replace(/^["']|["']$/g, "");
   }
 }
 
-let SUPABASE_URL = process.env.SUPABASE_URL || "";
-const SUPABASE_KEY = process.env.SUPABASE_KEY || "";
-if (SUPABASE_URL && !SUPABASE_URL.endsWith("/rest/v1")) SUPABASE_URL += "/rest/v1";
-
-const MODE = (process.argv[2] || "").toLowerCase(); // "pagi" | "sore"
-const FORCE_ALL = process.argv.includes("--all");
-
-if (!["pagi", "sore"].includes(MODE)) {
-  console.error('Cara pakai: node snapshot-sesi.mjs <pagi|sore> [--all]');
-  process.exit(1);
-}
-if (!SUPABASE_URL || !SUPABASE_KEY) {
-  console.error("SUPABASE_URL / SUPABASE_KEY belum di-set (env var atau ./.env).");
-  process.exit(1);
+export function parseArgs(argv, env) {
+  const mode = String(argv[2] || "").toLowerCase();
+  let url = env.SUPABASE_URL || "";
+  if (url && !url.endsWith("/rest/v1")) url = url.replace(/\/$/, "") + "/rest/v1";
+  const errors = [];
+  if (!["pagi", "sore"].includes(mode)) errors.push("Cara pakai: node snapshot-sesi.mjs <pagi|sore> [--all] [--dry-run]");
+  if (!url || !env.SUPABASE_KEY) errors.push("SUPABASE_URL / SUPABASE_KEY belum di-set (env var atau ./.env).");
+  return { mode, all: argv.includes("--all"), dryRun: argv.includes("--dry-run"), url, key: env.SUPABASE_KEY || "", errors };
 }
 
-function supaHeaders() {
-  return {
-    apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${SUPABASE_KEY}`,
-    "Content-Type": "application/json",
-  };
+const wibFmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" });
+const wibHm = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+export const wibDate = (ms) => wibFmt.format(new Date(ms));                                   // "YYYY-MM-DD"
+export const wibMinutes = (ms) => { const [h, m] = wibHm.format(new Date(ms)).split(":").map(Number); return h * 60 + m; };
+
+const chunk = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- Yahoo Finance: cookie + crumb, lalu quote per kelompok ----------
+export async function getYahooAuth(fetchImpl = fetch) {
+  const cookieRes = await fetchImpl("https://fc.yahoo.com", { redirect: "manual", headers: { "User-Agent": UA } });
+  const cookie = (cookieRes.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
+  const crumbRes = await fetchImpl("https://query2.finance.yahoo.com/v1/test/getcrumb", { headers: { "User-Agent": UA, ...(cookie ? { Cookie: cookie } : {}) } });
+  const text = crumbRes.ok ? (await crumbRes.text()).trim() : "";
+  return { cookie, crumb: text && !text.startsWith("<") ? text : "" };
 }
 
-// Tanggal hari ini di WIB (YYYY-MM-DD) — dipakai sebagai key trade_date,
-// SUPAYA benar walau server/laptop yang jalanin cron-nya di timezone lain.
-function todayWIB() {
-  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta", year: "numeric", month: "2-digit", day: "2-digit" });
-  return fmt.format(new Date()); // en-CA -> "YYYY-MM-DD"
-}
-
-async function getTickers() {
-  if (!FORCE_ALL) {
-    const res = await fetch(`${SUPABASE_URL}/watchlists?select=ticker`, { headers: supaHeaders() });
-    if (res.ok) {
-      const rows = await res.json();
-      const tickers = [...new Set(rows.map(r => String(r.ticker).toUpperCase()))];
-      if (tickers.length) {
-        console.log(`Sumber ticker: watchlists (${tickers.length} ticker)`);
-        return tickers;
-      }
-    }
-    console.log("watchlists kosong/gagal diakses — fallback ke seluruh tabel stocks...");
-  }
-  const res = await fetch(`${SUPABASE_URL}/stocks?select=ticker`, { headers: supaHeaders() });
-  if (!res.ok) throw new Error(`Gagal ambil ticker dari stocks: HTTP ${res.status}`);
-  const rows = await res.json();
-  const tickers = [...new Set(rows.map(r => String(r.ticker).toUpperCase()))];
-  console.log(`Sumber ticker: stocks (${tickers.length} ticker)`);
-  return tickers;
-}
-
-// Yahoo Finance batch quote — ticker IDX pakai suffix .JK
-function chunk(arr, size) {
-  const out = [];
-  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
-  return out;
-}
-
-async function fetchYahooBatch(tickers) {
-  const results = new Map(); // ticker (tanpa .JK) -> { price, volume }
-  for (const group of chunk(tickers, 40)) {
-    const symbols = group.map(t => `${t}.JK`).join(",");
-    const url = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(symbols)}`;
+// Mengembalikan { quotes: Map(ticker → {price, volume, timeMs}), httpFail, groups }
+export async function fetchYahooBatch(tickers, { fetchImpl = fetch, delayMs = 250, log = console } = {}) {
+  const quotes = new Map(); let httpFail = 0, groups = 0, auth = { cookie: "", crumb: "" };
+  try { auth = await getYahooAuth(fetchImpl); } catch (e) { log.warn(`  [yahoo] gagal ambil crumb: ${e.message}`); }
+  if (!auth.crumb) log.warn("  [yahoo] crumb kosong — permintaan mungkin ditolak (HTTP 401).");
+  for (const group of chunk(tickers, BATCH)) {
+    groups++;
+    const symbols = group.map((t) => `${t}.JK`).join(",");
+    const call = () => fetchImpl(`https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(symbols)}${auth.crumb ? `&crumb=${encodeURIComponent(auth.crumb)}` : ""}`,
+      { headers: { "User-Agent": UA, ...(auth.cookie ? { Cookie: auth.cookie } : {}) } });
     try {
-      const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
-      if (!res.ok) { console.warn(`  Yahoo batch gagal (HTTP ${res.status}) untuk grup: ${group.join(",")}`); continue; }
-      const data = await res.json();
-      const list = data?.quoteResponse?.result || [];
-      for (const q of list) {
-        const ticker = String(q.symbol || "").replace(/\.JK$/, "").toUpperCase();
-        if (!ticker) continue;
-        results.set(ticker, {
-          price: q.regularMarketPrice ?? null,
-          volume: q.regularMarketVolume ?? null,
-        });
+      let res = await call();
+      if ((res.status === 401 || res.status === 403) && groups === 1) {          // crumb kedaluwarsa → ambil baru, ulang sekali
+        try { auth = await getYahooAuth(fetchImpl); res = await call(); } catch (e) { /* tetap gagal di bawah */ }
       }
-    } catch (e) {
-      console.warn(`  Error fetch grup ${group.join(",")}: ${e.message}`);
-    }
-    // jeda kecil biar sopan ke Yahoo
-    await new Promise(r => setTimeout(r, 250));
+      if (!res.ok) { httpFail++; log.warn(`  Yahoo gagal (HTTP ${res.status}) untuk ${group.length} ticker`); continue; }
+      const list = (await res.json())?.quoteResponse?.result || [];
+      for (const q of list) {
+        const t = String(q.symbol || "").replace(/\.JK$/, "").toUpperCase();
+        if (!t || q.regularMarketPrice == null) continue;
+        quotes.set(t, { price: q.regularMarketPrice, volume: q.regularMarketVolume ?? null, timeMs: q.regularMarketTime ? q.regularMarketTime * 1000 : null });
+      }
+    } catch (e) { httpFail++; log.warn(`  Error fetch grup (${group.length} ticker): ${e.message}`); }
+    await sleep(delayMs);
   }
-  return results;
+  return { quotes, httpFail, groups };
 }
 
-async function upsertSnapshots(rows) {
-  if (!rows.length) { console.log("Tidak ada baris untuk di-upsert."); return; }
-  const CHUNK = 200;
-  for (const group of chunk(rows, CHUNK)) {
-    const res = await fetch(`${SUPABASE_URL}/sesi_snapshots?on_conflict=ticker,trade_date`, {
-      method: "POST",
-      headers: { ...supaHeaders(), Prefer: "resolution=merge-duplicates" },
-      body: JSON.stringify(group),
-    });
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try { const body = await res.json(); if (body?.message) msg += ` — ${body.message}`; } catch {}
-      console.error(`  Gagal upsert grup (${group.length} baris): ${msg}`);
-    } else {
-      console.log(`  Upsert OK: ${group.length} baris.`);
-    }
-  }
-}
-
-async function main() {
-  console.log(`=== snapshot-sesi.mjs — mode: ${MODE.toUpperCase()} — ${new Date().toISOString()} ===`);
-  const tickers = await getTickers();
-  if (!tickers.length) { console.log("Tidak ada ticker untuk di-snapshot. Selesai."); return; }
-
-  console.log(`Mengambil harga live untuk ${tickers.length} ticker dari Yahoo Finance...`);
-  const quotes = await fetchYahooBatch(tickers);
-  console.log(`Berhasil ambil harga untuk ${quotes.size}/${tickers.length} ticker.`);
-
-  const tradeDate = todayWIB();
-  const capturedAt = new Date().toISOString();
-
-  const rows = [];
+// ---------- pilih baris yang layak disimpan ----------
+export function pickRows({ mode, tickers, quotes, today }) {
+  const rows = []; const skip = { noPrice: 0, noTime: 0, stale: 0, early: 0 };
+  const minMin = mode === "pagi" ? MIN_PAGI : MIN_SORE;
   for (const ticker of tickers) {
     const q = quotes.get(ticker);
-    if (!q || q.price == null) continue; // skip ticker yang gagal diambil, jangan tulis NULL nimpa data lama
-    const row = { ticker, trade_date: tradeDate };
-    if (MODE === "pagi") {
-      row.harga_pagi = q.price;
-      row.volume_pagi = q.volume ?? null;
-      row.captured_pagi_at = capturedAt;
-    } else {
-      row.harga_sore = q.price;
-      row.volume_sore = q.volume ?? null;
-      row.captured_sore_at = capturedAt;
-    }
+    if (!q || q.price == null) { skip.noPrice++; continue; }
+    if (!q.timeMs) { skip.noTime++; continue; }
+    if (wibDate(q.timeMs) !== today) { skip.stale++; continue; }              // transaksi terakhir bukan hari ini (libur / belum ada transaksi)
+    if (wibMinutes(q.timeMs) < minMin) { skip.early++; continue; }            // data pra-pembukaan / belum sesi sore
+    const at = new Date(q.timeMs).toISOString(), row = { ticker, trade_date: today };
+    if (mode === "pagi") { row.harga_pagi = q.price; row.volume_pagi = q.volume; row.captured_pagi_at = at; }
+    else { row.harga_sore = q.price; row.volume_sore = q.volume; row.captured_sore_at = at; }
     rows.push(row);
   }
-
-  console.log(`Menulis ${rows.length} baris ke sesi_snapshots (trade_date=${tradeDate})...`);
-  await upsertSnapshots(rows);
-  console.log("=== Selesai. ===");
+  return { rows, skip };
 }
 
-main().catch(e => { console.error("FATAL:", e); process.exit(1); });
+// ---------- Supabase ----------
+const headers = (key) => ({ apikey: key, Authorization: `Bearer ${key}`, "Content-Type": "application/json" });
+
+export async function getTickers(cfg, fetchImpl = fetch, log = console) {
+  const norm = (rows) => [...new Set(rows.map((r) => String(r.ticker).toUpperCase()))];
+  if (!cfg.all) {
+    const res = await fetchImpl(`${cfg.url}/watchlists?select=ticker`, { headers: headers(cfg.key) });
+    if (res.ok) { const t = norm(await res.json()); if (t.length) { log.log(`Sumber ticker: watchlists (${t.length} ticker)`); return t; } }
+    log.log("watchlists kosong/gagal diakses — pakai seluruh tabel stocks...");
+  }
+  const res = await fetchImpl(`${cfg.url}/stocks?select=ticker&limit=5000`, { headers: headers(cfg.key) });
+  if (!res.ok) throw new Error(`Gagal ambil ticker dari stocks: HTTP ${res.status}`);
+  const t = norm(await res.json()); log.log(`Sumber ticker: stocks (${t.length} ticker)`); return t;
+}
+
+export async function upsertSnapshots(cfg, rows, fetchImpl = fetch, log = console) {
+  let failed = 0;
+  for (const group of chunk(rows, 200)) {
+    const res = await fetchImpl(`${cfg.url}/sesi_snapshots?on_conflict=ticker,trade_date`, { method: "POST", headers: { ...headers(cfg.key), Prefer: "resolution=merge-duplicates" }, body: JSON.stringify(group) });
+    if (!res.ok) { failed += group.length; let msg = `HTTP ${res.status}`; try { const b = await res.json(); if (b?.message) msg += ` — ${b.message}`; } catch {} log.error(`  Gagal upsert ${group.length} baris: ${msg}`); }
+    else log.log(`  Upsert OK: ${group.length} baris.`);
+  }
+  return failed;
+}
+
+// Mengembalikan kode keluar: 0 sukses / bursa libur, 1 gagal
+export async function run(argv, env, { fetchImpl = fetch, log = console, now = Date.now(), delayMs = 250 } = {}) {
+  const cfg = parseArgs(argv, env);
+  if (cfg.errors.length) { cfg.errors.forEach((e) => log.error(e)); return 1; }
+  log.log(`=== snapshot-sesi.mjs — mode: ${cfg.mode.toUpperCase()}${cfg.dryRun ? " (DRY-RUN)" : ""} — ${new Date(now).toISOString()} ===`);
+  const tickers = await getTickers(cfg, fetchImpl, log);
+  if (!tickers.length) { log.log("Tidak ada ticker untuk di-snapshot. Selesai."); return 0; }
+  log.log(`Mengambil harga dari Yahoo Finance untuk ${tickers.length} ticker...`);
+  const { quotes, httpFail, groups } = await fetchYahooBatch(tickers, { fetchImpl, log, delayMs });
+  log.log(`Harga diterima untuk ${quotes.size}/${tickers.length} ticker (${httpFail}/${groups} kelompok gagal).`);
+  if (!quotes.size) { log.error("FATAL: Yahoo tidak memberi satu harga pun (kemungkinan ditolak/rate-limit). Tidak ada yang ditulis."); return 1; }
+  const today = wibDate(now), { rows, skip } = pickRows({ mode: cfg.mode, tickers, quotes, today });
+  log.log(`Layak simpan: ${rows.length} · dilewati: tanpa harga ${skip.noPrice}, tanpa jam ${skip.noTime}, bukan hari ini ${skip.stale}, terlalu pagi/awal ${skip.early}.`);
+  if (!rows.length) {
+    if (skip.stale > 0 && skip.stale >= quotes.size * 0.8) { log.log(`Hampir semua harga bukan dari ${today} — bursa libur atau belum buka. Tidak ada yang ditulis.`); return 0; }
+    log.error("Tidak ada baris yang layak disimpan (lihat rincian di atas)."); return 1;
+  }
+  if (cfg.dryRun) { log.log(`DRY-RUN: ${rows.length} baris TIDAK ditulis. Contoh:`, JSON.stringify(rows.slice(0, 3))); return 0; }
+  const failed = await upsertSnapshots(cfg, rows, fetchImpl, log);
+  if (failed) { log.error(`Selesai dengan ${failed} baris gagal ditulis.`); return 1; }
+  log.log("=== Selesai. ==="); return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  loadDotEnv();
+  run(process.argv, process.env).then((c) => process.exit(c)).catch((e) => { console.error("FATAL:", e); process.exit(1); });
+}

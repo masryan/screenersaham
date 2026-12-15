@@ -1,0 +1,9 @@
+{
+  "name": "screenersaham",
+  "private": true,
+  "scripts": {
+    "test": "node test/run.js",
+    "test:e2e": "node test/e2e.js"
+  },
+  "devDependencies": { "jsdom": "^22.1.0" }
+}

@@ -49,6 +49,9 @@ const QH = {
   // 08_sesi_snapshots.sql), diisi 2x/hari oleh snapshot-sesi.mjs
   bpjsLoading:false, bpjsError:null, bpjsRows:null,
   bpjsSearch:"", bpjsSort:{key:"return",asc:false}, bpjsMinReturn:null,
+  // BPJS: tanggal yang dilihat (null = hari ini), riwayat 60 hari untuk menilai strategi, dan biaya beli+jual (%)
+  bpjsDate:null, bpjsHist:null, bpjsHistLoading:false, bpjsHistError:null, bpjsHistCapped:false,
+  bpjsCost:(()=>{ try{ const v=parseFloat(localStorage.getItem("qh_bpjs_cost")); return isNaN(v)||v<0?0.4:v; }catch(e){ return 0.4; } })(),
   // tombol "Snapshot Sekarang" — tarik live Stockbit utk watchlist, isi
   // sesi_snapshots langsung dari browser (tanpa laptop/cron)
   snapLoading:false, snapError:null, snapLastResult:null,
@@ -529,7 +532,7 @@ function qhTodayWIB(){
 async function qhFetchBpjsRows(){
   const supa = qhSupa();
   if(!supa) throw new Error("Supabase belum dikonfigurasi (buka Pengaturan di aplikasi utama dulu).");
-  const date = qhTodayWIB();
+  const date = QH.bpjsDate || qhTodayWIB();
   const qs = `trade_date=eq.${date}&select=ticker,trade_date,harga_pagi,volume_pagi,captured_pagi_at,harga_sore,volume_sore,captured_sore_at,return_pct&order=return_pct.desc.nullslast`;
   const res = await fetch(`${supa.url}/sesi_snapshots?${qs}`, {headers:supa.headers, cache:"no-store"});
   if(!res.ok){
@@ -547,9 +550,48 @@ async function qhLoadBpjs(){
   try{
     const {rows} = await qhFetchBpjsRows();
     QH.bpjsRows=rows;
-    if(!rows.length) QH.bpjsError="Belum ada snapshot untuk hari ini. Jalankan `node snapshot-sesi.mjs pagi` (pagi) atau tunggu cron jalan.";
+    if(!rows.length) QH.bpjsError=QH.bpjsDate ? ("Tidak ada snapshot untuk tanggal "+QH.bpjsDate+" (akhir pekan/libur bursa, atau snapshot belum pernah dijalankan hari itu).") : "Belum ada snapshot untuk hari ini. Jalankan `node snapshot-sesi.mjs pagi` (pagi) atau tunggu cron jalan.";
   }catch(e){ QH.bpjsError=e.message; QH.bpjsRows=[]; }
   QH.bpjsLoading=false; QH.qhRenderSafe();
+}
+
+/* ───────────── BPJS — RIWAYAT & STATISTIK (menilai apakah strategi menguntungkan setelah biaya) ─────────────
+   Hanya baris yang punya DUA snapshot (pagi+sore). Return = return_pct dari tabel, atau dihitung dari harga bila kosong. */
+function qhBpjsStats(rows, costPct){
+  const cost=Number(costPct)||0, byDay=new Map(), all=[];
+  (rows||[]).forEach(r=>{
+    let ret=qhN(r.return_pct); const hp=qhN(r.harga_pagi), hs=qhN(r.harga_sore);
+    if(ret==null && hp>0 && hs!=null) ret=(hs/hp-1)*100;
+    if(ret==null || !isFinite(ret)) return;
+    all.push(ret); if(!byDay.has(r.trade_date)) byDay.set(r.trade_date,[]); byDay.get(r.trade_date).push(ret);
+  });
+  const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+  const med=a=>{ if(!a.length) return null; const t=a.slice().sort((x,y)=>x-y), m=t.length>>1; return t.length%2?t[m]:(t[m-1]+t[m])/2; };
+  const days=[...byDay.entries()].map(([d,a])=>({d,n:a.length,avg:avg(a),net:avg(a)-cost,win:a.filter(x=>x>0).length/a.length*100,best:Math.max(...a),worst:Math.min(...a)})).sort((x,y)=>y.d<x.d?-1:1);
+  const wins=all.filter(x=>x>0), losses=all.filter(x=>x<0);
+  const tot={n:all.length,days:days.length,avg:avg(all),net:all.length?avg(all)-cost:null,median:med(all),
+    win:all.length?wins.length/all.length*100:null, winNet:all.length?all.filter(x=>x-cost>0).length/all.length*100:null,
+    avgWin:avg(wins), avgLoss:avg(losses), daysPos:days.filter(x=>x.avg>0).length};
+  tot.payoff=(tot.avgWin!=null && tot.avgLoss!=null && tot.avgLoss!==0) ? Math.abs(tot.avgWin/tot.avgLoss) : null;
+  return {days,tot,cost};
+}
+async function qhLoadBpjsHist(){
+  if(QH.bpjsHistLoading) return;
+  const supa=qhSupa(); if(!supa){ QH.bpjsHistError="Supabase belum dikonfigurasi."; QH.qhRenderSafe(); return; }
+  QH.bpjsHistLoading=true; QH.bpjsHistError=null; QH.bpjsHistCapped=false; QH.qhRenderSafe();
+  try{
+    const fmt=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Jakarta",year:"numeric",month:"2-digit",day:"2-digit"});
+    const to=qhTodayWIB(), from=fmt.format(new Date(Date.now()-60*86400000)), PAGE=1000, MAXP=15, rows=[];
+    for(let i=0;i<MAXP;i++){
+      const qs=`trade_date=gte.${from}&trade_date=lte.${to}&harga_pagi=not.is.null&harga_sore=not.is.null&select=trade_date,ticker,harga_pagi,harga_sore,return_pct&order=trade_date.desc,ticker.asc&limit=${PAGE}&offset=${i*PAGE}`;
+      const res=await fetch(`${supa.url}/sesi_snapshots?${qs}`,{headers:supa.headers,cache:"no-store"});
+      if(!res.ok){ let msg=`HTTP ${res.status}`; try{ const b=await res.json(); if(b&&b.message) msg+=" — "+b.message; }catch(e){} throw new Error(msg); }
+      const part=await res.json(); rows.push(...part);
+      if(part.length<PAGE) break; if(i===MAXP-1) QH.bpjsHistCapped=true;
+    }
+    QH.bpjsHist=rows;
+  }catch(e){ QH.bpjsHistError=e.message; QH.bpjsHist=null; }
+  QH.bpjsHistLoading=false; QH.qhRenderSafe();
 }
 
 /* ───────────── SNAPSHOT SEKARANG (tombol) ─────────────
@@ -596,6 +638,7 @@ async function qhSnapshotSesiNow(mode){
       });
     }
     QH.snapLastResult = {mode, ok:rows.length, failed, total:tickers.length, at:capturedAt};
+    QH.bpjsDate=null; QH.bpjsHist=null; // snapshot selalu untuk hari ini; riwayat dimuat ulang saat diminta
     QH.bpjsRows=null; // paksa tabel BPJS reload dari data terbaru
     await qhLoadBpjs();
   }catch(e){ QH.snapError=e.message; }
@@ -1104,6 +1147,34 @@ QH.renderBpjs = function(){
 
   const jam = iso => { if(!iso) return "-"; try{ return new Intl.DateTimeFormat("id-ID",{timeZone:"Asia/Jakarta",hour:"2-digit",minute:"2-digit"}).format(new Date(iso)); }catch(e){ return "-"; } };
 
+  const today=qhTodayWIB(), viewDate=QH.bpjsDate||today;
+  const datePanel=`<div class="panel" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+    <span style="font-size:11px;color:var(--muted);font-weight:700;">📅 TANGGAL:</span>
+    <input type="date" class="qh-input" style="width:auto;text-transform:none" value="${viewDate}" max="${today}" onchange="qhBpjsDate(this.value)">
+    ${QH.bpjsDate ? `<button class="qh-minibtn" onclick="qhBpjsDate('')">↩ Kembali ke hari ini</button>` : `<span style="font-size:11px;color:var(--muted)">hari ini</span>`}
+    <span style="font-size:11px;color:var(--muted);font-weight:700;margin-left:auto;" title="Dipakai untuk menghitung hasil bersih pada riwayat. Isi sesuai biaya broker Anda (contoh umum: beli 0,15% + jual 0,25%).">💸 BIAYA BELI+JUAL (%):</span>
+    <input type="number" step="0.05" min="0" class="qh-input" style="width:80px" value="${QH.bpjsCost}" onchange="qhBpjsCost(this.value)">
+  </div>`;
+  const histPanel=(()=>{
+    if(QH.bpjsHistLoading) return '<div class="qh-loading">⏳ Menarik riwayat 60 hari dari sesi_snapshots…</div>';
+    const err=QH.bpjsHistError?`<div class="qh-info-note">⚠️ ${qhEsc(QH.bpjsHistError)}</div>`:"";
+    if(!QH.bpjsHist) return `<div class="panel" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><button class="qh-minibtn" onclick="qhLoadBpjsHist()">📊 Muat riwayat 60 hari</button><span style="font-size:11px;color:var(--muted)">Menilai apakah Beli Pagi Jual Sore menguntungkan setelah biaya: win rate, rata-rata, dan hasil per hari.</span></div>${err}`;
+    const S=qhBpjsStats(QH.bpjsHist,QH.bpjsCost), t=S.tot;
+    if(!t.n) return '<div class="panel" style="color:var(--muted)">Belum ada hari dengan dua snapshot (pagi + sore) dalam 60 hari terakhir.</div>';
+    const tone=v=>v==null?"":(v>=0?"tone-up":"tone-down");
+    return `<div class="panel"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px;"><b>📊 Riwayat 60 hari</b><span style="font-size:11px;color:var(--muted)">${t.n} transaksi · ${t.days} hari bursa · biaya ${qhPct(S.cost)}</span><button class="qh-minibtn" style="margin-left:auto" onclick="qhLoadBpjsHist()">↻ Muat ulang</button></div>
+      <div class="qh-metric-grid">
+        <div class="qh-metric ${tone(t.net)}"><div class="qh-lbl">RATA-RATA BERSIH / TRADE</div><div class="qh-val">${qhPct(t.net,true)}</div><div class="qh-hint">kotor ${qhPct(t.avg,true)} − biaya ${qhPct(S.cost)}</div></div>
+        <div class="qh-metric ${t.winNet>=50?"tone-up":"tone-down"}"><div class="qh-lbl">WIN RATE (SETELAH BIAYA)</div><div class="qh-val">${qhPct(t.winNet)}</div><div class="qh-hint">sebelum biaya ${qhPct(t.win)}</div></div>
+        <div class="qh-metric tone-teal"><div class="qh-lbl">RATA-RATA MENANG / KALAH</div><div class="qh-val">${qhPct(t.avgWin,true)} / ${qhPct(t.avgLoss,true)}</div><div class="qh-hint">${t.payoff!=null?"payoff "+t.payoff.toFixed(2)+"×":"-"} · median ${qhPct(t.median,true)}</div></div>
+        <div class="qh-metric ${t.daysPos>=t.days/2?"tone-up":"tone-down"}"><div class="qh-lbl">HARI POSITIF</div><div class="qh-val">${t.daysPos}/${t.days}</div><div class="qh-hint">rata-rata harian &gt; 0 (kotor)</div></div>
+      </div>
+      <div class="table-wrap" style="border:none;max-height:300px;margin-top:8px"><table><thead><tr><th>TANGGAL</th><th>SAHAM</th><th>RATA-RATA</th><th>BERSIH</th><th>WIN %</th><th>TERBAIK</th><th>TERBURUK</th></tr></thead><tbody>
+      ${S.days.slice(0,30).map(d=>`<tr style="cursor:pointer" onclick="qhBpjsDate('${d.d}')" title="Lihat saham pada tanggal ini"><td>${d.d}</td><td class="mono">${d.n}</td><td class="mono ${qhChgTone(d.avg)}">${qhPct(d.avg,true)}</td><td class="mono ${qhChgTone(d.net)}">${qhPct(d.net,true)}</td><td class="mono">${qhPct(d.win)}</td><td class="mono qh-net-pos">${qhPct(d.best,true)}</td><td class="mono qh-net-neg">${qhPct(d.worst,true)}</td></tr>`).join("")}
+      </tbody></table></div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px">⚠️ Return dari snapshot harga (bukan open/close resmi). ${t.n<100?`Sampel baru ${t.n} transaksi — kesimpulan belum kuat. `:""}${QH.bpjsHistCapped?"Riwayat dibatasi 15.000 baris terbaru. ":""}Klik baris tanggal untuk melihat sahamnya.</div></div>${err}`;
+  })();
+
   return `
   <div class="qh-metric-grid">
     <div class="qh-metric ${avgReturn>=0?"tone-up":"tone-down"}">
@@ -1127,9 +1198,12 @@ QH.renderBpjs = function(){
     ${QH.snapLastResult ? `<span style="font-size:11px;color:var(--up);">✅ ${QH.snapLastResult.ok}/${QH.snapLastResult.total} ticker ter-snapshot (${QH.snapLastResult.mode})${QH.snapLastResult.failed?`, ${QH.snapLastResult.failed} gagal ambil harga`:""}</span>` : ""}
   </div>
 
+  ${datePanel}
+  ${histPanel}
+
   <div class="panel" style="padding:0;overflow:hidden">
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 16px 0;font-size:11px;color:var(--muted)">
-      <input class="qh-input" style="width:180px;text-transform:none" placeholder="Cari ticker…" value="${qhEsc(QH.bpjsSearch)}" oninput="qhBpjsSearch(this.value)">
+      <input id="qhBpjsSearchIn" class="qh-input" style="width:180px;text-transform:none" placeholder="Cari ticker…" value="${qhEsc(QH.bpjsSearch)}" oninput="qhBpjsSearch(this.value)">
       <select class="qh-input" onchange="qhBpjsMinReturn(this.value)">
         <option value="" ${QH.bpjsMinReturn==null?"selected":""}>Semua return</option>
         <option value="1" ${QH.bpjsMinReturn===1?"selected":""}>≥ +1%</option>
@@ -1158,7 +1232,7 @@ QH.renderBpjs = function(){
     </table>
     </div>
   </div>
-  <div class="qh-info-note">ℹ️ Harga Pagi & Sore adalah snapshot live (Yahoo Finance) via <code>snapshot-sesi.mjs</code> pada jam yang tertera — bukan Open/Close resmi bursa. "-" berarti snapshot sesi itu belum jalan hari ini.</div>`;
+  <div class="qh-info-note">ℹ️ Harga Pagi & Sore adalah snapshot live pada jam yang tertera — dari <code>snapshot-sesi.mjs</code> (Yahoo Finance) atau tombol Snapshot di atas (Stockbit) — bukan Open/Close resmi bursa. "-" berarti snapshot sesi itu belum jalan pada tanggal ini.</div>`;
 };
 
 /* ---------- INFO — logika & formula semua fitur Quant Hub ---------- */
@@ -1435,11 +1509,14 @@ window.qhBpjsSearch=(v)=>{
   const el=document.activeElement;
   const pos=el && el.tagName==="INPUT" ? el.selectionStart : null;
   QH.qhRenderSafe();
-  const inp=document.querySelector("#qhBody .qh-input");
+  const inp=document.getElementById("qhBpjsSearchIn");
   if(inp && pos!=null){ inp.focus(); try{ inp.setSelectionRange(pos,pos); }catch(e){} }
 };
 window.qhBpjsMinReturn=(v)=>{ QH.bpjsMinReturn = v===""?null:Number(v); QH.qhRenderSafe(); };
 window.qhLoadBpjs=()=>{ QH.bpjsRows=null; qhLoadBpjs(); };
+window.qhBpjsDate=(v)=>{ const t=qhTodayWIB(); QH.bpjsDate=(!v||v>=t)?null:v; QH.bpjsRows=null; qhLoadBpjs(); };
+window.qhBpjsCost=(v)=>{ const n=parseFloat(v); QH.bpjsCost=(isNaN(n)||n<0)?0:n; try{ localStorage.setItem("qh_bpjs_cost",String(QH.bpjsCost)); }catch(e){} QH.qhRenderSafe(); };
+window.qhLoadBpjsHist=()=>qhLoadBpjsHist();
 window.qhSnapshotSesiNow=(mode)=>qhSnapshotSesiNow(mode);
 window.qhSetBdTab=(t)=>{ QH.bdTab=t; QH.qhRenderSafe(); };
 window.qhSetBdPeriod=(p)=>{ QH.bdPeriod=p; QH.qhRenderSafe(); };
