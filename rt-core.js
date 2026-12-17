@@ -71,6 +71,30 @@ function comboRow(c,now,o){        // metrik turunan untuk tampilan; o = {liveSe
   o=o||{}; const durS=Math.max(0,(c.t1-c.t0)/1000), idle=Math.max(0,(now-c.t1)/1000);
   return Object.assign({},c,{avgLot:c.lot/c.n,avgVal:c.val/c.n,perMin:c.n/(Math.max(durS,60)/60),durS,idle,alive:idle<=(o.liveSec||90),chg:c.p0>0?(c.p1-c.p0)/c.p0*100:0});
 }
-const api={LADDER,bucketOf,isLadder,snapUp,newLb,lbAdd,lbSum,lbPack,lbUnpack,lotOk,filterLabels,comboApply,comboRow};
+// ---- TradeBook Scanner: slot waktu per saham, hijau bila porsi beli >= ambang, "beruntun" = slot hijau berurutan sampai yang terbaru ----
+// trades = [{tk,px,lot,side:"B"|"S",ts}]. o = {now, slotMs, nShow(=6), look(=24), buyPct(=55), minTrx(=3 per slot), minLot}.
+// Slot disejajarkan ke jam (epoch / slotMs); slot terakhir = slot yang sedang berjalan. Status slot: "G" hijau, "R" merah, "E" kosong (transaksi < minTrx).
+// Slot berjalan yang masih kosong dilewati saat menghitung beruntun (supaya tidak nol tiap pergantian slot); slot kosong di tengah memutus beruntun.
+// Porsi beli ("Beli") = nilai beli / (beli + jual) pada slot-slot beruntun itu.
+function slotScan(trades,o){
+  o=o||{}; const slotMs=o.slotMs>0?o.slotMs:300000, nShow=Math.max(1,o.nShow||6), look=Math.max(nShow,o.look||24), thr=(o.buyPct>0?o.buyPct:55)/100,
+    minTrx=o.minTrx>0?o.minTrx:1, ml=o.minLot>0?o.minLot:0, now=o.now>0?o.now:Date.now(), cur=Math.floor(now/slotMs), first=cur-look+1, M=new Map();
+  for(let i=trades.length-1;i>=0;i--){
+    const x=trades[i]; if(!x||(ml&&x.lot<ml)) continue; const k=Math.floor(x.ts/slotMs); if(k<first||k>cur) continue;
+    let e=M.get(x.tk); if(!e){ e={bv:new Array(look).fill(0),sv:new Array(look).fill(0),n:new Array(look).fill(0)}; M.set(x.tk,e); }
+    const j=k-first, v=x.px*x.lot*100; if(x.side==="B") e.bv[j]+=v; else e.sv[j]+=v; e.n[j]++;
+  }
+  const out=[];
+  M.forEach((e,tk)=>{
+    const st=new Array(look), rt=new Array(look);
+    for(let j=0;j<look;j++){ const t=e.bv[j]+e.sv[j]; rt[j]=t>0?e.bv[j]/t:0; st[j]=e.n[j]<minTrx||!(t>0)?"E":(rt[j]>=thr-1e-12?"G":"R"); }
+    let j=look-1; if(st[j]==="E") j--;
+    let streak=0, bv=0, sv=0, nt=0; for(;j>=0&&st[j]==="G";j--){ streak++; bv+=e.bv[j]; sv+=e.sv[j]; nt+=e.n[j]; }
+    const slots=[]; for(let q=look-nShow;q<look;q++) slots.push({st:st[q],pct:rt[q]*100,n:e.n[q],t:(first+q)*slotMs});
+    out.push({tk,slots,streak,pct:bv+sv>0?bv/(bv+sv)*100:0,bv,sv,nt});
+  });
+  return out;
+}
+const api={LADDER,bucketOf,isLadder,snapUp,newLb,lbAdd,lbSum,lbPack,lbUnpack,lotOk,filterLabels,comboApply,comboRow,slotScan};
 if(typeof module!=="undefined"&&module.exports) module.exports=api; else root.RTCore=api;
 })(typeof window!=="undefined"?window:globalThis);
