@@ -363,6 +363,48 @@ function getSupaHeaders() {
   };
 }
 
+// Catat error yang sengaja "ditelan" (localStorage penuh, JSON rusak, jaringan putus, dst.)
+// supaya masih terlihat di Console (level debug: aktifkan "Verbose" di DevTools) tanpa
+// mengganggu pengguna. Dulu ~100 blok catch(e){ logErr("getSupaHeaders", e); } kosong membuat penyebab masalah tak terlacak.
+function logErr(ctx, e){
+  try{ console.debug("[app] " + ctx + ":", e && e.message ? e.message : e); }catch(_){ logErr("logErr", _); }
+}
+
+// Retensi tabel broker_activity di Supabase: partisi bulanan, job pg_cron rotate_broker_activity(N)
+// menyimpan N bulan kalender terakhir. Menu "3M"/90 hari butuh N = 4 supaya tidak pernah kekurangan data.
+// Samakan angka ini dengan N di cron.
+const BROKER_KEEP_MONTHS = 4;
+function brokerRetentionStartISO(){
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - (BROKER_KEEP_MONTHS - 1));
+  return toLocalISODate(d);
+}
+function brokerRetentionNote(fromISO){
+  const st = brokerRetentionStartISO();
+  return (fromISO && fromISO < st) ? ` Catatan: data broker_activity hanya disimpan sejak ${st} (rotasi otomatis ${BROKER_KEEP_MONTHS} bulan); tanggal sebelumnya sudah dihapus.` : "";
+}
+// Cek hari mana yang SUDAH tersimpan untuk satu filter (stock_code / broker_code): satu request ringan
+// per tanggal (limit=1, paralel 6). Cara lama memakai satu query "trade_date=in.(...)" yang mengembalikan
+// SATU BARIS PER BROKER, lalu terpotong di 1.000 baris sehingga hari yang sudah ada dianggap belum ada
+// dan ditarik ulang dari Stockbit.
+async function fetchExistingDatesByKey(col, val, dates){
+  const found = new Set();
+  const list = [...new Set(dates || [])];
+  for(let i = 0; i < list.length; i += 6){
+    const batch = list.slice(i, i + 6);
+    const res = await Promise.all(batch.map(async d => {
+      try{
+        const qs = new URLSearchParams({ [col]: `eq.${val}`, trade_date: `eq.${d}`, select: "trade_date", limit: "1" });
+        const r = await fetch(`${SUPABASE_URL}/broker_activity?${qs}`, { headers: getSupaHeaders(), cache: "no-store" });
+        if(!r.ok) return null; // gagal cek = anggap belum ada (tetap ditarik; aman, hanya kurang hemat)
+        const rows = await r.json();
+        return Array.isArray(rows) && rows.length ? d : null;
+      }catch(e){ logErr("fetchExistingDatesByKey", e); return null; }
+    }));
+    res.forEach(d => { if(d) found.add(d); });
+  }
+  return found;
+}
+
 // ==========================================
 // supaFetch — pengganti fetch() polos untuk semua request TULIS
 // (POST/PATCH/DELETE) ke Supabase.
@@ -1199,19 +1241,7 @@ function chunkArray(arr, size){
 // yang datanya sudah tersimpan.
 async function fetchExistingBrokerDates(ticker, dates){
   if(!dates.length) return new Set();
-  try{
-    const qs = new URLSearchParams({
-      stock_code: `eq.${ticker}`,
-      trade_date: `in.(${dates.join(",")})`,
-      select: "trade_date",
-    });
-    const res = await fetch(`${SUPABASE_URL}/broker_activity?${qs}`, { headers: getSupaHeaders(), cache: "no-store" });
-    if(!res.ok) return new Set(); // gagal cek = anggap belum ada, biar tetap ditarik (aman, cuma jadi tidak optimal)
-    const rows = await res.json();
-    return new Set(rows.map(r => r.trade_date));
-  }catch(e){
-    return new Set();
-  }
+  return fetchExistingDatesByKey("stock_code", ticker, dates);
 }
 
 // Progress bar kecil dipakai tarik Broker Activity & Uji Sinyal. `detail` sudah
@@ -1264,19 +1294,7 @@ function parseBrokerCodesInput(text){
 // supaya hari yang datanya sudah tersimpan untuk broker ini tidak ditarik ulang.
 async function fetchExistingBrokerActivityDates(brokerCode, dates){
   if(!dates.length) return new Set();
-  try{
-    const qs = new URLSearchParams({
-      broker_code: `eq.${brokerCode}`,
-      trade_date: `in.(${dates.join(",")})`,
-      select: "trade_date",
-    });
-    const res = await fetch(`${SUPABASE_URL}/broker_activity?${qs}`, { headers: getSupaHeaders(), cache: "no-store" });
-    if(!res.ok) return new Set();
-    const rows = await res.json();
-    return new Set(rows.map(r => r.trade_date));
-  }catch(e){
-    return new Set();
-  }
+  return fetchExistingDatesByKey("broker_code", brokerCode, dates);
 }
 
 // Tarik & simpan Broker Activity (SEMUA saham yang ditransaksikan satu/
@@ -1853,7 +1871,7 @@ async function syncStockbitTokenFromSupabase(){
       try{
         localStorage.setItem(LS_STOCKBIT_TOKEN, newTok);
         localStorage.setItem(LS_STOCKBIT_TOKEN_SOURCE, "auto");
-      }catch(e){}
+      }catch(e){ logErr("syncStockbitTokenFromSupabase", e); }
       updateStockbitTokenStatusUI();
       return true;
     }
@@ -1905,7 +1923,7 @@ function applyExtensionStockbitToken(token, expiresAt){
     localStorage.setItem(LS_STOCKBIT_TOKEN, clean);
     localStorage.setItem(LS_STOCKBIT_TOKEN_SOURCE, "extension");
     localStorage.setItem(LS_STOCKBIT_TOKEN_SYNCED_AT, String(state.stockbitTokenSyncedAt));
-  }catch(e){}
+  }catch(e){ logErr("applyExtensionStockbitToken", e); }
   const stbTokenEl = document.getElementById("setStockbitToken");
   if(stbTokenEl && document.activeElement !== stbTokenEl) stbTokenEl.value = clean;
   updateStockbitTokenStatusUI();
@@ -2932,7 +2950,7 @@ function saveSettings() {
   try{
     localStorage.setItem(LS_STOCKBIT_TOKEN_SOURCE, "manual");
     localStorage.setItem(LS_STOCKBIT_TOKEN_SYNCED_AT, String(state.stockbitTokenSyncedAt));
-  }catch(e){}
+  }catch(e){ logErr("saveSettings", e); }
   state.stockbitQuoteEndpoint = (document.getElementById("setStockbitQuoteEndpoint")?.value || "").trim() || STOCKBIT_DEFAULT_QUOTE_EP;
   state.stockbitBrokerEndpoint = (document.getElementById("setStockbitBrokerEndpoint")?.value || "").trim() || STOCKBIT_DEFAULT_BROKER_EP;
   state.stockbitBrokerActivityEndpoint = (document.getElementById("setStockbitBrokerActivityEndpoint")?.value || "").trim() || STOCKBIT_DEFAULT_BROKER_ACTIVITY_EP;
@@ -3040,11 +3058,11 @@ async function loadTelegramSettingsFromSupabase(){
     // buka aplikasi di device/browser lain — sebelumnya cuma di localStorage.
     if(row.gemini_api_key){
       state.geminiApiKey = row.gemini_api_key;
-      try{ localStorage.setItem(LS_GEMINI_API_KEY, state.geminiApiKey); }catch(e){}
+      try{ localStorage.setItem(LS_GEMINI_API_KEY, state.geminiApiKey); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     if(row.gemini_model){
       state.geminiModel = row.gemini_model;
-      try{ localStorage.setItem(LS_GEMINI_MODEL, state.geminiModel); }catch(e){}
+      try{ localStorage.setItem(LS_GEMINI_MODEL, state.geminiModel); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     // API key & Proxy URL Arjum (IDX Edge PRO) -- sama seperti Gemini di atas:
     // ikut disimpan di telegram_settings (kolom arjum_api_key/arjum_proxy_url)
@@ -3053,18 +3071,18 @@ async function loadTelegramSettingsFromSupabase(){
     // dikosongkan user, jadi string kosong dari DB tetap menimpa (non-null).
     if(row.arjum_api_key){
       state.arjumApiKey = row.arjum_api_key;
-      try{ localStorage.setItem(LS_ARJUM_API_KEY, state.arjumApiKey); }catch(e){}
+      try{ localStorage.setItem(LS_ARJUM_API_KEY, state.arjumApiKey); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     if(Object.prototype.hasOwnProperty.call(row, "arjum_proxy_url") && row.arjum_proxy_url !== null){
       state.arjumProxyUrl = row.arjum_proxy_url;
-      try{ localStorage.setItem(LS_ARJUM_PROXY, state.arjumProxyUrl); }catch(e){}
+      try{ localStorage.setItem(LS_ARJUM_PROXY, state.arjumProxyUrl); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     // function_url disimpan di Supabase (kolom telegram_settings.function_url)
     // supaya tidak perlu diisi ulang tiap buka Pengaturan di device/browser lain.
     // Kalau kolomnya belum pernah diisi (null), tetap pakai nilai localStorage lama.
     if(row.function_url){
       state.telegramFunctionUrl = row.function_url;
-      try{ localStorage.setItem(LS_TELEGRAM_FUNCTION_URL, state.telegramFunctionUrl); }catch(e){}
+      try{ localStorage.setItem(LS_TELEGRAM_FUNCTION_URL, state.telegramFunctionUrl); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     // --- Field tambahan (sebelumnya CUMA localStorage, jadi hilang tiap
     // ganti device/browser): kolom Frequency Analyzer, 3 endpoint Stockbit,
@@ -3073,34 +3091,34 @@ async function loadTelegramSettingsFromSupabase(){
     // disimpan dari device manapun), biarkan nilai localStorage lama dipakai.
     if(row.freq_analyzer_col){
       state.freqAnalyzerCol = row.freq_analyzer_col;
-      try{ localStorage.setItem(LS_FREQ_ANALYZER_COL, state.freqAnalyzerCol); }catch(e){}
+      try{ localStorage.setItem(LS_FREQ_ANALYZER_COL, state.freqAnalyzerCol); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     if(row.stockbit_quote_ep){
       state.stockbitQuoteEndpoint = row.stockbit_quote_ep;
-      try{ localStorage.setItem(LS_STOCKBIT_QUOTE_EP, state.stockbitQuoteEndpoint); }catch(e){}
+      try{ localStorage.setItem(LS_STOCKBIT_QUOTE_EP, state.stockbitQuoteEndpoint); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     if(row.stockbit_broker_ep){
       state.stockbitBrokerEndpoint = row.stockbit_broker_ep;
-      try{ localStorage.setItem(LS_STOCKBIT_BROKER_EP, state.stockbitBrokerEndpoint); }catch(e){}
+      try{ localStorage.setItem(LS_STOCKBIT_BROKER_EP, state.stockbitBrokerEndpoint); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     if(row.stockbit_broker_activity_ep){
       state.stockbitBrokerActivityEndpoint = row.stockbit_broker_activity_ep;
-      try{ localStorage.setItem(LS_STOCKBIT_BROKER_ACTIVITY_EP, state.stockbitBrokerActivityEndpoint); }catch(e){}
+      try{ localStorage.setItem(LS_STOCKBIT_BROKER_ACTIVITY_EP, state.stockbitBrokerActivityEndpoint); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     if(row.stockbit_historical_ep){
       state.stockbitHistoricalEndpoint = row.stockbit_historical_ep;
-      try{ localStorage.setItem(LS_STOCKBIT_HISTORICAL_EP, state.stockbitHistoricalEndpoint); }catch(e){}
+      try{ localStorage.setItem(LS_STOCKBIT_HISTORICAL_EP, state.stockbitHistoricalEndpoint); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     if(row.stockbit_orderbook_ep){
       state.stockbitOrderbookEndpoint = row.stockbit_orderbook_ep;
-      try{ localStorage.setItem(LS_STOCKBIT_ORDERBOOK_EP, state.stockbitOrderbookEndpoint); }catch(e){}
+      try{ localStorage.setItem(LS_STOCKBIT_ORDERBOOK_EP, state.stockbitOrderbookEndpoint); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
     // Proxy URL boleh sengaja dikosongkan (mis. user hapus proxy), jadi cek
     // key-nya ada di row (bukan cuma truthy) supaya string kosong dari
     // Supabase tetap menimpa nilai localStorage lama, bukan diabaikan.
     if(Object.prototype.hasOwnProperty.call(row, "stockbit_proxy_url") && row.stockbit_proxy_url !== null){
       state.stockbitProxyUrl = row.stockbit_proxy_url;
-      try{ localStorage.setItem(LS_STOCKBIT_PROXY, state.stockbitProxyUrl); }catch(e){}
+      try{ localStorage.setItem(LS_STOCKBIT_PROXY, state.stockbitProxyUrl); }catch(e){ logErr("loadTelegramSettingsFromSupabase", e); }
     }
   }catch(e){ /* offline / tabel belum ada — abaikan, form tetap terisi default */ }
 }
@@ -4720,9 +4738,9 @@ function rsiGaugeHtml(value){
 
 function loadSettings(){
   proLoad();
-  try{ const wl=JSON.parse(localStorage.getItem(LS_WATCHLIST)||"[]"); state.watchlist=new Set(wl); }catch(e){}
-  try{ state.backtests=JSON.parse(localStorage.getItem(LS_BACKTEST)||"[]"); }catch(e){}
-  try{ state.portfolio=JSON.parse(localStorage.getItem(LS_PORTO)||"[]"); }catch(e){}
+  try{ const wl=JSON.parse(localStorage.getItem(LS_WATCHLIST)||"[]"); state.watchlist=new Set(wl); }catch(e){ logErr("loadSettings", e); }
+  try{ state.backtests=JSON.parse(localStorage.getItem(LS_BACKTEST)||"[]"); }catch(e){ logErr("loadSettings", e); }
+  try{ state.portfolio=JSON.parse(localStorage.getItem(LS_PORTO)||"[]"); }catch(e){ logErr("loadSettings", e); }
   try{
     const saved = JSON.parse(localStorage.getItem(LS_VISIBLE_COLS)||"null");
     state.visibleCols = new Set(Array.isArray(saved) ? saved : DEFAULT_VISIBLE_COLS);
@@ -4769,17 +4787,17 @@ function loadSettings(){
     if(savedSrc === "extension" || savedSrc === "manual") state.stockbitTokenSource = savedSrc;
     const savedSyncedAt = parseInt(localStorage.getItem(LS_STOCKBIT_TOKEN_SYNCED_AT), 10);
     if(Number.isFinite(savedSyncedAt)) state.stockbitTokenSyncedAt = savedSyncedAt;
-  }catch(e){}
+  }catch(e){ logErr("loadSettings", e); }
   try{
     state.stockbitAutoRefresh = localStorage.getItem(LS_STOCKBIT_AUTOREFRESH) === "1";
     const savedSec = parseInt(localStorage.getItem(LS_STOCKBIT_AUTOREFRESH_SEC), 10);
     state.stockbitAutoRefreshIntervalSec = (Number.isFinite(savedSec) && savedSec >= STOCKBIT_AUTOREFRESH_MIN_SEC) ? savedSec : 60;
-  }catch(e){}
+  }catch(e){ logErr("loadSettings", e); }
   try{
     const savedRules = JSON.parse(localStorage.getItem(LS_CUSTOM_RULES)||"[]");
     state.customRules = Array.isArray(savedRules) ? savedRules : [];
   }catch(e){ state.customRules = []; }
-  try{ state.telegramFunctionUrl = localStorage.getItem(LS_TELEGRAM_FUNCTION_URL) || ""; }catch(e){}
+  try{ state.telegramFunctionUrl = localStorage.getItem(LS_TELEGRAM_FUNCTION_URL) || ""; }catch(e){ logErr("loadSettings", e); }
   try{
     const savedTp = parseFloat(localStorage.getItem(LS_BACKTEST_TARGET_TP));
     state.backtestTargetTpPct = Number.isFinite(savedTp) && savedTp > 0 ? savedTp : 5;
@@ -4789,11 +4807,11 @@ function loadSettings(){
   try{
     state.geminiApiKey = localStorage.getItem(LS_GEMINI_API_KEY) || "";
     state.geminiModel = localStorage.getItem(LS_GEMINI_MODEL) || GEMINI_DEFAULT_MODEL;
-  }catch(e){}
+  }catch(e){ logErr("loadSettings", e); }
   try{
     state.arjumApiKey = localStorage.getItem(LS_ARJUM_API_KEY) || "";
     state.arjumProxyUrl = localStorage.getItem(LS_ARJUM_PROXY) || "";
-  }catch(e){}
+  }catch(e){ logErr("loadSettings", e); }
   try{
     const savedFeeBeli = parseFloat(localStorage.getItem(LS_FEE_BELI_DEFAULT));
     state.feeBeliDefaultPct = Number.isFinite(savedFeeBeli) && savedFeeBeli >= 0 ? savedFeeBeli : FEE_BELI_DEFAULT_PCT;
@@ -5299,7 +5317,7 @@ function loadBsjpParams(){
   }catch(e){ return { ...BSJP_DEFAULT_PARAMS }; }
 }
 function saveBsjpParams(){
-  try{ localStorage.setItem(LS_BSJP_PARAMS, JSON.stringify(state.bsjpParams)); }catch(e){}
+  try{ localStorage.setItem(LS_BSJP_PARAMS, JSON.stringify(state.bsjpParams)); }catch(e){ logErr("saveBsjpParams", e); }
 }
 
 // ==========================================
@@ -5342,7 +5360,7 @@ function loadBaggerParams(){
   }catch(e){ return { ...BAGGER_DEFAULT_PARAMS }; }
 }
 function saveBaggerParams(){
-  try{ localStorage.setItem(LS_BAGGER_PARAMS, JSON.stringify(state.baggerParams)); }catch(e){}
+  try{ localStorage.setItem(LS_BAGGER_PARAMS, JSON.stringify(state.baggerParams)); }catch(e){ logErr("saveBaggerParams", e); }
 }
 
 // Proxy Top-3 Buyer vs Top-3 Seller (CR3) — data broker_activity asli kalau
@@ -6099,9 +6117,9 @@ async function toggleFav(ticker){
   const isFav = state.watchlist.has(ticker);
   isFav ? state.watchlist.delete(ticker) : state.watchlist.add(ticker);
   if(!isFav) {
-    try { const p=JSON.parse(localStorage.getItem("ihsg_watchlist_meta")||"{}"); const s=state.stocks.find(x=>x.ticker===ticker); p[ticker]={entry:Number(s?.cClose)||null,date:todayLocalISO()}; localStorage.setItem("ihsg_watchlist_meta",JSON.stringify(p)); } catch(e) {}
+    try { const p=JSON.parse(localStorage.getItem("ihsg_watchlist_meta")||"{}"); const s=state.stocks.find(x=>x.ticker===ticker); p[ticker]={entry:Number(s?.cClose)||null,date:todayLocalISO()}; localStorage.setItem("ihsg_watchlist_meta",JSON.stringify(p)); } catch(e){ logErr("toggleFav", e); }
   } else {
-    try { const p=JSON.parse(localStorage.getItem("ihsg_watchlist_meta")||"{}"); delete p[ticker]; localStorage.setItem("ihsg_watchlist_meta",JSON.stringify(p)); } catch(e) {}
+    try { const p=JSON.parse(localStorage.getItem("ihsg_watchlist_meta")||"{}"); delete p[ticker]; localStorage.setItem("ihsg_watchlist_meta",JSON.stringify(p)); } catch(e){ logErr("toggleFav", e); }
   }
   saveWatchlist();
   render();
@@ -7886,19 +7904,25 @@ async function loadDetailBrokerSummaryRange(){
 
   state.detailBsLoading = true; state.detailBsMsg = ""; render();
   try {
-    const qs = new URLSearchParams();
-    qs.append("stock_code", `eq.${ticker}`);
-    qs.append("trade_date", `gte.${from}`);
-    qs.append("trade_date", `lte.${to}`);
-    qs.append("order", "trade_date.asc,side.asc"); // broker_activity tidak punya kolom rank
-    const res = await fetch(`${SUPABASE_URL}/broker_activity?${qs.toString()}`, { headers: getSupaHeaders(), cache: "no-store" });
-    if(!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-    const rows = await res.json();
+    // Paginasi: PostgREST memotong di 1.000 baris/request. Tanpa ini, rentang panjang / banyak broker
+    // diam-diam hanya memuat hari-hari paling awal dan Top 5 dihitung dari data yang tidak lengkap.
+    // Kunci urut deterministik (…, side, broker_code) = kunci unik, supaya tidak ada baris dobel/hilang antar halaman.
+    const rows = await fetchAllPagesParallel(async (offset) => {
+      const q = new URLSearchParams();
+      q.append("stock_code", `eq.${ticker}`);
+      q.append("trade_date", `gte.${from}`);
+      q.append("trade_date", `lte.${to}`);
+      q.append("order", "trade_date.asc,side.asc,broker_code.asc"); // broker_activity tidak punya kolom rank
+      q.append("limit", "1000"); q.append("offset", String(offset));
+      const r = await fetch(`${SUPABASE_URL}/broker_activity?${q.toString()}`, { headers: getSupaHeaders(), cache: "no-store" });
+      if(!r.ok) throw new Error(`HTTP ${r.status} ${r.statusText}`);
+      return r.json();
+    }, 1000);
 
     if(!rows.length){
       state.detailBsRangeAgg = { buy: [], sell: [] };
       state.detailBsRangeDatesCount = 0;
-      state.detailBsMsg = `Belum ada data broker_activity untuk ${ticker} pada periode ${from} s/d ${to}.`;
+      state.detailBsMsg = `Belum ada data broker_activity untuk ${ticker} pada periode ${from} s/d ${to}.` + brokerRetentionNote(from);
       state.detailBsMsgError = true;
     } else {
       const datesSet = new Set(rows.map(r=>r.trade_date));
@@ -7916,7 +7940,7 @@ async function loadDetailBrokerSummaryRange(){
       const sell = aggArr.filter(a=>a.side==="sell").sort((a,b)=>b.value_idr-a.value_idr).slice(0,5);
       state.detailBsRangeAgg = { buy, sell };
       state.detailBsRangeDatesCount = datesSet.size;
-      state.detailBsMsg = `Menampilkan agregasi ${rows.length} baris dari ${datesSet.size} hari trading (${from} s/d ${to}).`;
+      state.detailBsMsg = `Menampilkan agregasi ${rows.length} baris dari ${datesSet.size} hari trading (${from} s/d ${to}).` + brokerRetentionNote(from);
       state.detailBsMsgError = false;
     }
   } catch(e) {
@@ -8980,14 +9004,14 @@ function loadFibScanCache(){
       state.fibScan.scanned = raw.scanned || 0;
       state.fibScan.skipped = raw.skipped || 0;
     }
-  }catch(e){}
+  }catch(e){ logErr("loadFibScanCache", e); }
   try{
     const f = JSON.parse(localStorage.getItem(LS_FIBSCAN_FILTERS) || "null");
     if(f && typeof f === "object") Object.assign(state.fibScan.filters, f);
-  }catch(e){}
+  }catch(e){ logErr("loadFibScanCache", e); }
 }
 function saveFibScanFilters(){
-  try{ localStorage.setItem(LS_FIBSCAN_FILTERS, JSON.stringify(state.fibScan.filters)); }catch(e){}
+  try{ localStorage.setItem(LS_FIBSCAN_FILTERS, JSON.stringify(state.fibScan.filters)); }catch(e){ logErr("saveFibScanFilters", e); }
 }
 
 function fibScanUpdateProgressDom(){
@@ -9058,13 +9082,13 @@ async function addTickersToWatchlistBulk(tickers){
   if(baru.length === 0) return alert("Semua saham yang dipilih sudah ada di watchlist.");
   const tglIso = todayLocalISO();
   let meta = {};
-  try{ meta = JSON.parse(localStorage.getItem("ihsg_watchlist_meta") || "{}") || {}; }catch(e){}
+  try{ meta = JSON.parse(localStorage.getItem("ihsg_watchlist_meta") || "{}") || {}; }catch(e){ logErr("addTickersToWatchlistBulk", e); }
   baru.forEach(t => {
     const s = (state.stocks || []).find(x => x.ticker === t);
     state.watchlist.add(t);
     meta[t] = { entry: Number(s?.cClose) || null, date: tglIso };
   });
-  try{ localStorage.setItem("ihsg_watchlist_meta", JSON.stringify(meta)); }catch(e){}
+  try{ localStorage.setItem("ihsg_watchlist_meta", JSON.stringify(meta)); }catch(e){ logErr("addTickersToWatchlistBulk", e); }
   saveWatchlist();
   render();
   try{
@@ -9076,7 +9100,7 @@ async function addTickersToWatchlistBulk(tickers){
     alert(`${baru.length} saham berhasil disimpan ke Watchlist` + (sudahAda ? ` (${sudahAda} lainnya sudah ada sebelumnya).` : "."));
   }catch(e){
     baru.forEach(t => { state.watchlist.delete(t); delete meta[t]; });
-    try{ localStorage.setItem("ihsg_watchlist_meta", JSON.stringify(meta)); }catch(_){}
+    try{ localStorage.setItem("ihsg_watchlist_meta", JSON.stringify(meta)); }catch(_){ logErr("addTickersToWatchlistBulk", _); }
     saveWatchlist();
     showError(`Gagal menyimpan watchlist ke Supabase: ${e.message}`);
     render();
@@ -9875,7 +9899,7 @@ async function saveEpsResultsToDb(){
         const f = { ...state.epsFilters, periode, broker };
         Object.entries(state.epsRaw.byStock).forEach(([ticker, stockRaw])=>{
           let row = null;
-          try{ row = computeEpsRowForStock(ticker, stockRaw, f, stockMap); }catch(e){}
+          try{ row = computeEpsRowForStock(ticker, stockRaw, f, stockMap); }catch(e){ logErr("saveEpsResultsToDb", e); }
           if(row) out.push({ ticker, periode, broker, scanned_at: scannedAt, data: row });
         });
       });
@@ -9925,7 +9949,7 @@ function getEpsRowForTicker(s){
     return { ...dbRow, gapPct, areaLabel, areaTone: areaLabel==="NYANGKUT"?"down":areaLabel==="DI AREA"?"gold":"up", harga: s.cClose ?? dbRow.harga };
   }
   if(!state.epsRaw){
-    try{ loadEpsCacheFromLocal(); }catch(e){}
+    try{ loadEpsCacheFromLocal(); }catch(e){ logErr("getEpsRowForTicker", e); }
     if(state.epsRaw && state.epsRaw.dataVersion !== EPS_SCAN_DATA_VERSION) state.epsRaw = null;
   }
   if(!state.epsRaw){
@@ -10125,13 +10149,14 @@ function extractGeminiSources(candidate){
 }
 
 async function callGeminiModel(model, ticker, s){
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(state.geminiApiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   for(let attempt = 1; attempt <= GEMINI_MAX_ATTEMPTS; attempt++){
     let res, data;
     try{
       res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // Kunci di header (bukan ?key= di URL) supaya tidak tercatat di riwayat browser / log proxy.
+        headers: { "Content-Type": "application/json", "x-goog-api-key": state.geminiApiKey },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: buildGeminiPrompt(s) }] }],
           // google_search: Search Grounding bawaan Google — supaya BAGIAN 2
@@ -11146,12 +11171,12 @@ async function saveToWatchlist(){
   // Update lokal dulu (UI langsung responsif) + catat harga entry per saham.
   const tglIso = todayLocalISO();
   let meta = {};
-  try{ meta = JSON.parse(localStorage.getItem("ihsg_watchlist_meta")||"{}") || {}; }catch(e){}
+  try{ meta = JSON.parse(localStorage.getItem("ihsg_watchlist_meta")||"{}") || {}; }catch(e){ logErr("saveToWatchlist", e); }
   baru.forEach(s => {
     state.watchlist.add(s.ticker);
     meta[s.ticker] = { entry: Number(s.cClose) || null, date: tglIso };
   });
-  try{ localStorage.setItem("ihsg_watchlist_meta", JSON.stringify(meta)); }catch(e){}
+  try{ localStorage.setItem("ihsg_watchlist_meta", JSON.stringify(meta)); }catch(e){ logErr("saveToWatchlist", e); }
   saveWatchlist();
   render();
 
@@ -11167,7 +11192,7 @@ async function saveToWatchlist(){
     // Gagal sinkron ke Supabase — batalkan perubahan lokal, sama seperti
     // toggleFav(), supaya UI tidak "berbohong" bahwa item sudah tersimpan.
     baru.forEach(s => { state.watchlist.delete(s.ticker); delete meta[s.ticker]; });
-    try{ localStorage.setItem("ihsg_watchlist_meta", JSON.stringify(meta)); }catch(_){}
+    try{ localStorage.setItem("ihsg_watchlist_meta", JSON.stringify(meta)); }catch(_){ logErr("saveToWatchlist", _); }
     saveWatchlist();
     showError(`Gagal menyimpan watchlist ke Supabase: ${e.message}`);
     render();
@@ -11734,22 +11759,35 @@ async function submitPortoForm(){
 }
 async function deletePortoRecord(id){
   if(!confirm("Hapus catatan portofolio ini?")) return;
+  const prevPorto = state.portfolio;
   state.portfolio = state.portfolio.filter(p => String(p.id) !== String(id));
   state.selectedPorto.delete(String(id));
   savePortoLocal();
   render();
-  try { await fetch(`${SUPABASE_URL}/portfolios?id=eq.${id}`, { method: "DELETE", headers: getSupaHeaders() }); } catch(e) {}
+  try { await supaFetch(`${SUPABASE_URL}/portfolios?id=eq.${encodeURIComponent(id)}`, { method: "DELETE", headers: getSupaHeaders() }); }
+  catch(e) {
+    // Server menolak/gagal: kembalikan baris yang tadi dihapus dari tampilan supaya tidak "berbohong".
+    state.portfolio = prevPorto; savePortoLocal();
+    showError("Gagal menghapus di server, data dikembalikan: " + e.message);
+    render();
+  }
 }
 
 async function bulkDeletePorto(){
   const ids = [...state.selectedPorto];
   if(ids.length === 0) return alert("Belum ada transaksi yang dicentang. Centang dulu di kolom paling kiri tabel.");
   if(!confirm(`Hapus ${ids.length} transaksi portofolio yang dicentang?`)) return;
+  const prevPortoAll = state.portfolio, prevSel = new Set(state.selectedPorto);
   state.portfolio = state.portfolio.filter(p => !ids.includes(String(p.id)));
   state.selectedPorto.clear();
   savePortoLocal();
   render();
-  try { await fetch(`${SUPABASE_URL}/portfolios?id=in.(${ids.join(',')})`, { method: "DELETE", headers: getSupaHeaders() }); } catch(e) {}
+  try { await supaFetch(`${SUPABASE_URL}/portfolios?id=in.(${ids.map(encodeURIComponent).join(',')})`, { method: "DELETE", headers: getSupaHeaders() }); }
+  catch(e) {
+    state.portfolio = prevPortoAll; state.selectedPorto = prevSel; savePortoLocal();
+    showError("Gagal menghapus di server, data dikembalikan: " + e.message);
+    render();
+  }
 }
 
 // ==========================================================================
@@ -12544,7 +12582,7 @@ function bowLoad(){
   catch(e){ return { ...BOW_DEFAULT }; }
 }
 let BOW_CFG = bowLoad();
-function bowSave(){ try{ localStorage.setItem(LS_BOW_CFG, JSON.stringify(BOW_CFG)); }catch(e){} }
+function bowSave(){ try{ localStorage.setItem(LS_BOW_CFG, JSON.stringify(BOW_CFG)); }catch(e){ logErr("bowSave", e); } }
 function bowIsCustom(){ return Object.keys(BOW_DEFAULT).some(k => BOW_CFG[k] !== BOW_DEFAULT[k]); }
 function bowAfterChange(){ bowSave(); state.page = 1; if(typeof GL !== "undefined"){ GL.rowsKey = ""; } render(); }
 function bowTogglePanel(){ state.bowPanelOpen = !state.bowPanelOpen; render(); }
@@ -12758,7 +12796,7 @@ const _pcMerged = {};
 function pcDefaults(key){ const o = {}; ((PRESET_SCHEMA[key] || {}).params || []).forEach(p => { o[p.k] = p.d; if(p.opt) o[p.k + "On"] = true; }); return o; }
 function pcfg(key){ return _pcMerged[key] || (_pcMerged[key] = { ...pcDefaults(key), ...(PCFG_SAVED[key] || {}) }); }
 function pcIsCustom(key){ const d = pcDefaults(key), c = pcfg(key); return Object.keys(d).some(k => d[k] !== c[k]); }
-function pcAfter(){ try{ localStorage.setItem(LS_PRESET_CFG, JSON.stringify(PCFG_SAVED)); }catch(e){} state.page = 1; render(); }
+function pcAfter(){ try{ localStorage.setItem(LS_PRESET_CFG, JSON.stringify(PCFG_SAVED)); }catch(e){ logErr("pcAfter", e); } state.page = 1; render(); }
 function pcPut(key, k, v){ PCFG_SAVED[key] = { ...(PCFG_SAVED[key] || {}), [k]: v }; delete _pcMerged[key]; pcAfter(); }
 function pcSetNum(key, k, v){ const n = parseFloat(String(v).replace(",", ".")); if(isNaN(n)){ render(); return; } pcPut(key, k, n); }
 function pcToggle(key, k){ pcPut(key, k, !pcfg(key)[k]); }
@@ -12794,7 +12832,7 @@ function presetCfgPanelHtml(){
   const key = state.presetCfgOpen, sc = PRESET_SCHEMA[key];
   if(!key || !sc) return "";
   const c = pcfg(key), esc = escapeHtml, list = state.stocks || [];
-  let pass = 0; for(const s of list){ try{ if(presetPass(key, s)) pass++; }catch(e){} }
+  let pass = 0; for(const s of list){ try{ if(presetPass(key, s)) pass++; }catch(e){ logErr("presetCfgPanelHtml", e); } }
   const inp = (k, step, on) => `<input type="number" step="${step}" value="${c[k]}" ${on ? "" : "disabled"} onchange="pcSetNum('${key}','${k}',this.value)" style="width:76px;padding:3px 6px;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--text);font:inherit;font-size:12px">`;
   const rows = sc.params.map(p => {
     if(p.t === "b") return `<label style="display:flex;align-items:center;gap:8px;padding:3px 0;cursor:pointer"><input type="checkbox" ${c[p.k] ? "checked" : ""} onchange="pcToggle('${key}','${p.k}')" style="margin:0"> ${esc(p.l)}</label>`;
@@ -13182,7 +13220,7 @@ async function ccEnsure(force){
       const r = await fetch(`${SUPABASE_URL}/${q}`, { headers: getSupaHeaders(), cache: "no-store" });
       if(!r.ok){
         let msg = "HTTP " + r.status;
-        try{ const j = await r.json(); if(j && (j.message || j.hint)) msg += " — " + (j.message || j.hint); }catch(e){}
+        try{ const j = await r.json(); if(j && (j.message || j.hint)) msg += " — " + (j.message || j.hint); }catch(e){ logErr("ccEnsure", e); }
         throw new Error(msg);
       }
       const part = await r.json();
@@ -13256,7 +13294,7 @@ function proSetPeriod(k){ state.proPeriod = k; proSave(); state.page = 1; render
 // --- Simpan otomatis + set filter bernama (localStorage) ---
 const LS_PRO_STATE = "ihsg_screener_pro_v1", LS_PRO_SETS = "ihsg_screener_pro_sets_v1";
 function proSave(){
-  try{ localStorage.setItem(LS_PRO_STATE, JSON.stringify({ quick: state.proQuick, adv: state.proAdv, period: state.proPeriod })); }catch(e){}
+  try{ localStorage.setItem(LS_PRO_STATE, JSON.stringify({ quick: state.proQuick, adv: state.proAdv, period: state.proPeriod })); }catch(e){ logErr("proSave", e); }
 }
 function proLoad(){
   try{
@@ -13266,9 +13304,9 @@ function proLoad(){
       if(o.adv && typeof o.adv === "object") state.proAdv = { ...state.proAdv, ...o.adv };
       if(PRO_PERIODS.some(p => p.k === o.period && !p.disabled)) state.proPeriod = o.period;
     }
-  }catch(e){}
-  try{ const tr = JSON.parse(localStorage.getItem(LS_PRO_TRACK) || "null"); if(tr && Array.isArray(tr.snaps)){ state.proTrack = tr.snaps; state.proUni = tr.uni || {}; } }catch(e){}
-  try{ const sets = JSON.parse(localStorage.getItem(LS_PRO_SETS) || "[]"); if(Array.isArray(sets)) state.proSets = sets; }catch(e){}
+  }catch(e){ logErr("proLoad", e); }
+  try{ const tr = JSON.parse(localStorage.getItem(LS_PRO_TRACK) || "null"); if(tr && Array.isArray(tr.snaps)){ state.proTrack = tr.snaps; state.proUni = tr.uni || {}; } }catch(e){ logErr("proLoad", e); }
+  try{ const sets = JSON.parse(localStorage.getItem(LS_PRO_SETS) || "[]"); if(Array.isArray(sets)) state.proSets = sets; }catch(e){ logErr("proLoad", e); }
 }
 function proSaveSet(){
   const el = document.getElementById("proSetName");
@@ -13277,7 +13315,7 @@ function proSaveSet(){
   const item = { name, quick: [...state.proQuick], adv: { ...state.proAdv }, period: state.proPeriod };
   const i = state.proSets.findIndex(x => x.name.toLowerCase() === name.toLowerCase());
   if(i >= 0) state.proSets[i] = item; else state.proSets.push(item);
-  try{ localStorage.setItem(LS_PRO_SETS, JSON.stringify(state.proSets)); }catch(e){}
+  try{ localStorage.setItem(LS_PRO_SETS, JSON.stringify(state.proSets)); }catch(e){ logErr("proSaveSet", e); }
   render();
 }
 function proLoadSet(i){
@@ -13290,7 +13328,7 @@ function proDeleteSet(i){
   const it = state.proSets[i]; if(!it) return;
   if(!confirm('Hapus set filter "' + it.name + '"?')) return;
   state.proSets.splice(i, 1);
-  try{ localStorage.setItem(LS_PRO_SETS, JSON.stringify(state.proSets)); }catch(e){}
+  try{ localStorage.setItem(LS_PRO_SETS, JSON.stringify(state.proSets)); }catch(e){ logErr("proDeleteSet", e); }
   render();
 }
 
@@ -13315,17 +13353,17 @@ function proAlertCheck(list){
   else { st.today.set = strong; }
   all[per] = st;
   const after = JSON.stringify(all);
-  if(after !== before){ try{ localStorage.setItem(LS_PRO_ALERT, after); }catch(e){} }
+  if(after !== before){ try{ localStorage.setItem(LS_PRO_ALERT, after); }catch(e){ logErr("proAlertCheck", e); } }
   if(!Array.isArray(st.prev)) return [];
   const prev = new Set(st.prev), seen = new Set(st.seenDate === date ? st.seen : []);
   return strong.filter(t => !prev.has(t) && !seen.has(t));
 }
 function proAlertDismiss(){
-  let all = {}; try{ all = JSON.parse(localStorage.getItem(LS_PRO_ALERT) || "{}") || {}; }catch(e){}
+  let all = {}; try{ all = JSON.parse(localStorage.getItem(LS_PRO_ALERT) || "{}") || {}; }catch(e){ logErr("proAlertDismiss", e); }
   const st = all[state.proPeriod]; if(!st) return;
   st.seen = [...new Set([...(st.seenDate === todayLocalISO() ? st.seen : []), ...proStrongNow(enriched())])];
   st.seenDate = todayLocalISO();
-  try{ localStorage.setItem(LS_PRO_ALERT, JSON.stringify(all)); }catch(e){}
+  try{ localStorage.setItem(LS_PRO_ALERT, JSON.stringify(all)); }catch(e){ logErr("proAlertDismiss", e); }
   render();
 }
 function proTrackSave(){
@@ -13415,7 +13453,7 @@ function proTrackHtml(list){
 const LS_PRO_TG = "ihsg_screener_pro_tg_v1", LS_PRO_TG_SENT = "ihsg_screener_pro_tgsent_v1";
 function proTgOn(){ try{ return localStorage.getItem(LS_PRO_TG) === "1"; }catch(e){ return false; } }
 function proTgToggle(on){
-  try{ localStorage.setItem(LS_PRO_TG, on ? "1" : "0"); }catch(e){}
+  try{ localStorage.setItem(LS_PRO_TG, on ? "1" : "0"); }catch(e){ logErr("proTgToggle", e); }
   state.proTgMsg = ""; state.proTgFailAt = 0; render();
 }
 async function proTelegramNotify(tickers, list){
@@ -13423,7 +13461,7 @@ async function proTelegramNotify(tickers, list){
   if(state.proTgFailAt && Date.now() - state.proTgFailAt < 300000) return;
   const date = todayLocalISO();
   let rec = { date, sent: [] };
-  try{ const o = JSON.parse(localStorage.getItem(LS_PRO_TG_SENT) || "null"); if(o && o.date === date && Array.isArray(o.sent)) rec = o; }catch(e){}
+  try{ const o = JSON.parse(localStorage.getItem(LS_PRO_TG_SENT) || "null"); if(o && o.date === date && Array.isArray(o.sent)) rec = o; }catch(e){ logErr("proTelegramNotify", e); }
   const sent = new Set(rec.sent);
   const fresh = tickers.filter(t => !sent.has(t));
   if(!fresh.length) return;
@@ -13441,7 +13479,7 @@ async function proTelegramNotify(tickers, list){
   state.proTgBusy = false;
   if(res.ok){
     rec.sent = [...sent, ...fresh];
-    try{ localStorage.setItem(LS_PRO_TG_SENT, JSON.stringify(rec)); }catch(e){}
+    try{ localStorage.setItem(LS_PRO_TG_SENT, JSON.stringify(rec)); }catch(e){ logErr("proTelegramNotify", e); }
     state.proTgMsg = `✅ Terkirim ${fresh.length} ticker`; state.proTgFailAt = 0;
   } else { state.proTgFailAt = Date.now(); state.proTgMsg = "❌ " + res.error; }
   render();
@@ -13498,7 +13536,7 @@ function proImportSets(file){
       if(i >= 0) state.proSets[i] = item; else state.proSets.push(item);
       added++;
     }
-    try{ localStorage.setItem(LS_PRO_SETS, JSON.stringify(state.proSets)); }catch(e){}
+    try{ localStorage.setItem(LS_PRO_SETS, JSON.stringify(state.proSets)); }catch(e){ logErr("proImportSets", e); }
     alert(`Impor selesai: ${added} set masuk${skipped ? `, ${skipped} dilewati (tanpa nama)` : ""}. Set dengan nama yang sama ditimpa.`);
     render();
   };
@@ -14186,9 +14224,9 @@ const LS_C7_CFG = "ihsg_c7_cfg_v1";
     if(!raw) return;
     const o = JSON.parse(raw);
     Object.keys(C7_DEFAULT).forEach(k => { if(k === "windowDays" || k === "refreshMs") return; if(k in o && typeof o[k] === typeof C7_DEFAULT[k]) C7_CFG[k] = o[k]; });
-  }catch(e){}
+  }catch(e){ logErr("c7RowMini", e); }
 })();
-function c7SaveCfg(){ try{ localStorage.setItem(LS_C7_CFG, JSON.stringify(C7_CFG)); }catch(e){} }
+function c7SaveCfg(){ try{ localStorage.setItem(LS_C7_CFG, JSON.stringify(C7_CFG)); }catch(e){ logErr("c7SaveCfg", e); } }
 function c7IsCustom(){ return Object.keys(C7_DEFAULT).some(k => C7_CFG[k] !== C7_DEFAULT[k]); }
 function c7TogglePanel(){ state.c7PanelOpen = !state.c7PanelOpen; render(); }
 function c7Toggle(k){ C7_CFG[k] = !C7_CFG[k]; c7SaveCfg(); render(); }
@@ -16068,7 +16106,7 @@ async function refreshCustomPresets(){
     const res = await fetch(`${SUPABASE_URL}/custom_presets?select=*&order=created_at.desc`, { headers: getSupaHeaders(), cache: "no-store" });
     const data = await res.json();
     if(Array.isArray(data)) state.customPresets = data;
-  }catch(e){}
+  }catch(e){ logErr("refreshCustomPresets", e); }
 }
 
 // Cek nama preset sudah dipakai preset LAIN atau belum (case-insensitive,
@@ -16172,7 +16210,7 @@ async function deleteSelectedPreset(){
 
   state.presetsLoading = true; render();
   try{
-    await fetch(`${SUPABASE_URL}/custom_presets?id=eq.${preset.id}`, { method: "DELETE", headers: getSupaHeaders() });
+    await supaFetch(`${SUPABASE_URL}/custom_presets?id=eq.${encodeURIComponent(preset.id)}`, { method: "DELETE", headers: getSupaHeaders() });
     state.selectedPresetId = "";
     await refreshCustomPresets();
   }catch(e){
@@ -18636,10 +18674,10 @@ function loadBsScanFilters(){
     if(Array.isArray(f.statuses)) cur.statuses = f.statuses.filter(s => BS_SCAN_STATUS[s]);
     if(typeof f.code === "string") cur.code = f.code;
     if(f.view === "saham" || f.view === "broker") state.bsScan.view = f.view;
-  }catch(e){}
+  }catch(e){ logErr("loadBsScanFilters", e); }
 }
 function saveBsScanFilters(){
-  try{ localStorage.setItem(LS_BSSCAN_FILTERS, JSON.stringify({ ...state.bsScan.filters, view: state.bsScan.view })); }catch(e){}
+  try{ localStorage.setItem(LS_BSSCAN_FILTERS, JSON.stringify({ ...state.bsScan.filters, view: state.bsScan.view })); }catch(e){ logErr("saveBsScanFilters", e); }
 }
 
 // ---------- 1) Ambil & susun data: pairs[saham|broker].days[tanggal] = net ----------
@@ -19207,10 +19245,10 @@ function loadBsTrapFilters(){
     if(f.brokerType === null || f.brokerType === "asing" || f.brokerType === "lokal") cur.brokerType = f.brokerType;
     if(BS_TRAP_SORTS.includes(f.sort)) cur.sort = f.sort;
     if(typeof f.code === "string") cur.code = f.code;
-  }catch(e){}
+  }catch(e){ logErr("loadBsTrapFilters", e); }
 }
 function saveBsTrapFilters(){
-  try{ localStorage.setItem(LS_BSTRAP_FILTERS, JSON.stringify(state.bsTrap.filters)); }catch(e){}
+  try{ localStorage.setItem(LS_BSTRAP_FILTERS, JSON.stringify(state.bsTrap.filters)); }catch(e){ logErr("saveBsTrapFilters", e); }
 }
 
 // ---------- 1) Ambil data: pairs[saham|broker].days[tanggal] = {bv, sh, net} ----------
@@ -19237,7 +19275,7 @@ async function bsTrapTryRpc(cutoff){
       });
       if(!res.ok){
         let detail = `HTTP ${res.status}`;
-        try{ const b = await res.json(); if(b && b.message) detail += ` — ${b.message}`; }catch(e){}
+        try{ const b = await res.json(); if(b && b.message) detail += ` — ${b.message}`; }catch(e){ logErr("bsTrapTryRpc", e); }
         pageErr = new Error(detail); return null;
       }
       const page = await res.json();
@@ -20552,7 +20590,8 @@ async function searchBrokerStalker(){
     if(!raw.length){
       state.brokerStalkerRawRows=[]; state.brokerStalkerDailyNet=[];
       state.brokerStalkerDateFrom=null; state.brokerStalkerDateTo=null;
-      state.brokerStalkerMsg='Tidak ada data broker untuk pencarian/periode ini.';
+      { const reqFrom = state.brokerStalkerPeriod==='range' ? state.brokerStalkerRangeFrom : (state.brokerStalkerPeriod==='today' ? '' : toLocalISODate(new Date(Date.now() - (state.brokerStalkerPeriod==='1w'?7:state.brokerStalkerPeriod==='1m'?30:90)*864e5)));
+        state.brokerStalkerMsg='Tidak ada data broker untuk pencarian/periode ini.' + brokerRetentionNote(reqFrom); }
     } else {
       const dates = raw.map(r=>r.trade_date).sort();
       state.brokerStalkerDateFrom = dates[0];
@@ -22537,7 +22576,7 @@ function drawChartSVGLegacy(){
 let lwcChart = null;
 
 function lwcDestroy(){
-  if(lwcChart){ try{ lwcChart.remove(); }catch(e){} lwcChart = null; }
+  if(lwcChart){ try{ lwcChart.remove(); }catch(e){ logErr("lwcDestroy", e); } lwcChart = null; }
 }
 
 // Muat lightweight-charts dari CDN sekali saja (di-cache di window supaya
@@ -23148,7 +23187,7 @@ function renderLwcChart(){
       if(panes[0]) panes[0].setStretchFactor(4);
       for(let i=1;i<panes.length;i++) panes[i].setStretchFactor(1.3);
     }
-  }catch(e){}
+  }catch(e){ logErr("renderLwcChart", e); }
 
   // --- Label nama tiap panel indikator bawah (pojok kiri-atas), teks &
   // warna SAMA PERSIS seperti judul panel di versi SVG lama
@@ -23184,7 +23223,7 @@ function renderLwcChart(){
           vertAlign: "top",
           lines: [{ text: lbl.text, color: lbl.color, fontSize: 10, fontStyle: "bold", fontFamily: "JetBrains Mono, monospace" }],
         });
-      }catch(e){}
+      }catch(e){ logErr("renderLwcChart", e); }
     });
   }
 
@@ -23308,7 +23347,7 @@ function renderLwcChart(){
     const from = Math.max(0, idx - halfWindow);
     const to = Math.min(times.length - 1, idx + halfWindow);
     if(to <= from) return;
-    try{ lwcChart.timeScale().setVisibleLogicalRange({ from, to }); }catch(e){}
+    try{ lwcChart.timeScale().setVisibleLogicalRange({ from, to }); }catch(e){ logErr("renderLwcChart", e); }
   });
 
   // Klik-2x (double click) 1 candle -- tampilkan kartu detail lengkap (OHLC +
@@ -23979,12 +24018,12 @@ function wirePanduanChecklist(){
     el.onchange = () => {
       const state2 = loadPanduanChecklist();
       state2[key] = el.checked;
-      try{ localStorage.setItem(LS_PANDUAN_CHECKLIST, JSON.stringify(state2)); }catch(e){}
+      try{ localStorage.setItem(LS_PANDUAN_CHECKLIST, JSON.stringify(state2)); }catch(e){ logErr("wirePanduanChecklist", e); }
     };
   });
   document.querySelectorAll(".pnd-acc").forEach(acc=>{
     acc.addEventListener("toggle", () => {
-      try{ localStorage.setItem("ihsg_panduan_open_"+acc.id, acc.open ? "1" : "0"); }catch(e){}
+      try{ localStorage.setItem("ihsg_panduan_open_"+acc.id, acc.open ? "1" : "0"); }catch(e){ logErr("wirePanduanChecklist", e); }
     });
   });
   // Tombol pintasan "Lompat ke bagian" di atas: buka <details>-nya dulu
@@ -23997,7 +24036,7 @@ function wirePanduanChecklist(){
       if(!target) return;
       if(!target.open){
         target.open = true;
-        try{ localStorage.setItem("ihsg_panduan_open_"+target.id, "1"); }catch(err){}
+        try{ localStorage.setItem("ihsg_panduan_open_"+target.id, "1"); }catch(err){ logErr("wirePanduanChecklist", err); }
       }
       target.scrollIntoView({ behavior:"smooth", block:"start" });
     };
@@ -25791,7 +25830,7 @@ async function tryFastEpsScanV2(cutoff){
     });
     if(!res.ok){
       let detail = `HTTP ${res.status}`;
-      try{ const b = await res.json(); if(b && b.message) detail += ` — ${b.message}`; }catch(e){}
+      try{ const b = await res.json(); if(b && b.message) detail += ` — ${b.message}`; }catch(e){ logErr("tryFastEpsScanV2", e); }
       console.warn("[EPS] RPC eps_scan_daily_v2 gagal:", detail);
       return null;
     }
@@ -25821,7 +25860,7 @@ async function tryFastEpsScanV2Activity(cutoff){
     });
     if(!res.ok){
       let detail = `HTTP ${res.status}`;
-      try{ const b = await res.json(); if(b && b.message) detail += ` — ${b.message}`; }catch(e){}
+      try{ const b = await res.json(); if(b && b.message) detail += ` — ${b.message}`; }catch(e){ logErr("tryFastEpsScanV2Activity", e); }
       console.warn("[EPS] RPC eps_scan_daily_v2_activity gagal:", detail);
       return null;
     }
@@ -25849,7 +25888,7 @@ async function tryFastEpsScan(cutoff){
       // Tampilkan penyebabnya di UI — tanpa ini fallback terjadi diam-diam
       // dan user hanya melihat scanner lama berjalan tanpa tahu kenapa.
       let detail = `HTTP ${res.status}`;
-      try{ const b = await res.json(); if(b && b.message) detail += ` — ${b.message}`; }catch(e){}
+      try{ const b = await res.json(); if(b && b.message) detail += ` — ${b.message}`; }catch(e){ logErr("tryFastEpsScan", e); }
       console.warn("[EPS] RPC eps_scan_daily gagal:", detail);
       fetchError = new Error(detail);
       return null;
@@ -26083,17 +26122,17 @@ function ensureEpsDataLoaded(){
   // semuanya "diam". Hapus hanya cache scanner, bukan cache aplikasi lain.
   if(state.epsRaw && state.epsRaw.dataVersion !== EPS_SCAN_DATA_VERSION){
     state.epsRaw = null;
-    try{ localStorage.removeItem("ihsg_eps_scan"); }catch(e){}
+    try{ localStorage.removeItem("ihsg_eps_scan"); }catch(e){ logErr("ensureEpsDataLoaded", e); }
   }
   loadEpsCacheFromLocal();
   if(state.epsRaw && state.epsRaw.dataVersion !== EPS_SCAN_DATA_VERSION){
     state.epsRaw = null;
-    try{ localStorage.removeItem("ihsg_eps_scan"); }catch(e){}
+    try{ localStorage.removeItem("ihsg_eps_scan"); }catch(e){ logErr("ensureEpsDataLoaded", e); }
   }
   loadEpsCacheFromServer().then(gotServer=>{
     if(state.epsRaw && state.epsRaw.dataVersion !== EPS_SCAN_DATA_VERSION){
       state.epsRaw = null;
-      try{ localStorage.removeItem("ihsg_eps_scan"); }catch(e){}
+      try{ localStorage.removeItem("ihsg_eps_scan"); }catch(e){ logErr("ensureEpsDataLoaded", e); }
     }
     if(!state.epsRaw && !gotServer){
       state.epsMsg = "Belum ada hasil scan tersimpan. Klik \"🔄 Scan Sekarang\" untuk mulai (scan mengambil seluruh halaman data broker).";
@@ -26107,7 +26146,7 @@ function ensureEpsDataLoaded(){
 function clearEpsCache(){
   if(!confirm("Hapus cache hasil scan Entry Price Scanner? Anda perlu \"Scan Sekarang\" lagi setelah ini.")) return;
   state.epsRaw = null; state.epsResults = [];
-  try{ localStorage.removeItem("ihsg_eps_scan"); }catch(e){}
+  try{ localStorage.removeItem("ihsg_eps_scan"); }catch(e){ logErr("clearEpsCache", e); }
   state.epsMsg = "Cache dihapus.";
   state.epsMsgError = false;
   render();
@@ -28437,7 +28476,7 @@ function attachContentEvents(){
     backtestRekapTpInput.onchange = ()=>{
       const v = parseFloat(backtestRekapTpInput.value);
       state.backtestTargetTpPct = Number.isFinite(v) && v > 0 ? v : 5;
-      try{ localStorage.setItem(LS_BACKTEST_TARGET_TP, String(state.backtestTargetTpPct)); }catch(e){}
+      try{ localStorage.setItem(LS_BACKTEST_TARGET_TP, String(state.backtestTargetTpPct)); }catch(e){ logErr("attachContentEvents", e); }
       render();
     };
   }
@@ -28445,7 +28484,7 @@ function attachContentEvents(){
     btn.onclick = ()=>{
       const mode = btn.dataset.backtestTpMode === "auto" ? "auto" : "percent";
       state.backtestTpMode = mode;
-      try{ localStorage.setItem(LS_BACKTEST_TP_MODE, mode); }catch(e){}
+      try{ localStorage.setItem(LS_BACKTEST_TP_MODE, mode); }catch(e){ logErr("attachContentEvents", e); }
       render();
     };
   });
@@ -28699,7 +28738,7 @@ function attachContentEvents(){
   };
   const bsGuideBtn = document.getElementById("bsGuideBtn");
   if(bsGuideBtn) bsGuideBtn.onclick = () => {
-    try{ localStorage.setItem("ihsg_panduan_open_pnd-broker-activity", "1"); }catch(e){}
+    try{ localStorage.setItem("ihsg_panduan_open_pnd-broker-activity", "1"); }catch(e){ logErr("attachContentEvents", e); }
     selectMainTab("panduan");
     setTimeout(() => { const el = document.getElementById("pnd-broker-activity"); if(el){ el.open = true; el.scrollIntoView({ behavior: "smooth", block: "start" }); } }, 60);
   };
@@ -28958,7 +28997,7 @@ function loadSidebarGroupState(){
   catch(e){ return {}; }
 }
 function saveSidebarGroupState(map){
-  try { localStorage.setItem("ihsg_sidebar_groups", JSON.stringify(map)); } catch(e){}
+  try { localStorage.setItem("ihsg_sidebar_groups", JSON.stringify(map)); } catch(e){ logErr("saveSidebarGroupState", e); }
 }
 function setGroupCollapsed(groupEl, collapsed){
   if(!groupEl) return;
@@ -29158,7 +29197,7 @@ function applyTheme(theme, persist = true){
   const isDark = theme === "dark";
   if(isDark) document.documentElement.setAttribute("data-theme", "dark");
   else document.documentElement.removeAttribute("data-theme");
-  if(persist){ try{ localStorage.setItem(LS_THEME, isDark ? "dark" : "light"); }catch(e){} }
+  if(persist){ try{ localStorage.setItem(LS_THEME, isDark ? "dark" : "light"); }catch(e){ logErr("applyTheme", e); } }
 
   // Label tombol menunjukkan mode TUJUAN (apa yang terjadi kalau diklik),
   // bukan mode yang sedang aktif — konsisten dengan teks awal di index.html
@@ -29190,7 +29229,7 @@ function initThemeToggle(){
         if(!localStorage.getItem(LS_THEME)) applyTheme(e.matches ? "dark" : "light", false);
       });
     }
-  }catch(e){}
+  }catch(e){ logErr("initThemeToggle", e); }
 }
 initThemeToggle();
 
@@ -29609,7 +29648,7 @@ function markLiveAlertSent(ticker, cond){
       if(state.liveAlertCooldown[k] < cutoff) delete state.liveAlertCooldown[k];
     }
     localStorage.setItem(LS_LIVE_ALERT_COOLDOWN, JSON.stringify(state.liveAlertCooldown));
-  }catch(e){}
+  }catch(e){ logErr("markLiveAlertSent", e); }
 }
 
 // ==========================================
@@ -31273,7 +31312,7 @@ function sbtReportPrint(){
   const body=[...bySec.entries()].map(([s,a])=>`<h2>${escapeHtml(s)}</h2><table>${a.map(([m,v])=>`<tr><td>${escapeHtml(m)}</td><td class="v">${escapeHtml(String(v))}</td></tr>`).join("")}</table>`).join("");
   const w=window.open("","_blank"); if(!w){ alert("Pop-up diblokir. Izinkan pop-up atau pakai ekspor CSV."); return; }
   w.document.write(`<!doctype html><meta charset="utf-8"><title>Laporan backtest — ${escapeHtml(sbtLabel(SBT.sel))}</title><style>body{font:13px/1.45 system-ui,sans-serif;margin:24px;color:#111}h1{font-size:18px;margin:0 0 4px}h2{font-size:14px;margin:18px 0 4px;border-bottom:1px solid #999;padding-bottom:2px}table{border-collapse:collapse;width:100%}td{padding:2px 6px;border-bottom:1px solid #ddd;vertical-align:top}td.v{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.note{color:#555;font-size:11px;margin-top:16px}@media print{h2{break-after:avoid}table{break-inside:avoid}}</style><h1>Laporan backtest screener</h1><div>${escapeHtml(sbtLabel(SBT.sel))}</div>${body}<div class="note">Hasil backtest historis, bukan jaminan. Sinyal tidak independen, fee dan slippage hanya perkiraan, dan harga isi nyata (antrean, partial fill, auto-reject) tidak dimodelkan.</div>`);
-  w.document.close(); setTimeout(()=>{ try{ w.print(); }catch(e){} },300);
+  w.document.close(); setTimeout(()=>{ try{ w.print(); }catch(e){ logErr("sbtReportPrint", e); } },300);
 }
 function sbtReportButtonsHtml(){
   return `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0 0;font-size:12px;"><button class="btn btn-outline" onclick="sbtReportCsv()">📄 Ekspor laporan preset (CSV)</button><button class="btn btn-outline" onclick="sbtReportPrint()">🖨 Cetak laporan</button><span style="color:var(--muted);">parameter, statistik, q, walk-forward, uji realitas, placebo, simulasi akun, stres biaya, konsentrasi, kapasitas</span></div>`;
@@ -32373,7 +32412,7 @@ function insCache(){
 function insSave(){
   try{ localStorage.setItem(INS_LS, JSON.stringify({ v:1, t:insCache() })); }
   catch(e){ // penuh: buang entri tertua lalu coba sekali lagi
-    try{ const c = insCache(); Object.keys(c).sort((a, b) => c[a].at - c[b].at).slice(0, Math.ceil(Object.keys(c).length / 2)).forEach(k => delete c[k]); localStorage.setItem(INS_LS, JSON.stringify({ v:1, t:c })); }catch(e2){}
+    try{ const c = insCache(); Object.keys(c).sort((a, b) => c[a].at - c[b].at).slice(0, Math.ceil(Object.keys(c).length / 2)).forEach(k => delete c[k]); localStorage.setItem(INS_LS, JSON.stringify({ v:1, t:c })); }catch(e2){ logErr("insSave", e2); }
   }
 }
 function insSinceISO(days){ const d = new Date(Date.now() - days * 864e5); return toLocalISODate(d); }
@@ -32469,7 +32508,7 @@ async function insRun(){
   INS.running = false; INS.abort = false; render();
 }
 function insSet(k, v){ INS[k] = (k === "days" || k === "minBuyers") ? Number(v) : v; render(); }
-function insClear(){ if(!confirm("Hapus cache hasil pindai insider di browser ini?")) return; INS_CACHE = {}; try{ localStorage.removeItem(INS_LS); }catch(e){} INS.msg = "Cache dihapus."; render(); }
+function insClear(){ if(!confirm("Hapus cache hasil pindai insider di browser ini?")) return; INS_CACHE = {}; try{ localStorage.removeItem(INS_LS); }catch(e){ logErr("insClear", e); } INS.msg = "Cache dihapus."; render(); }
 
 function renderInsiderAccum(){
   const sty = "background:color-mix(in srgb, currentColor 6%, transparent);border:1px solid var(--border);color:var(--text);font-size:12.5px;border-radius:8px;padding:8px 10px;";
@@ -32876,7 +32915,7 @@ function sbtEpsRows(X,tk,sektor,filters){
   for(let i=Math.max(1,SBT_START-1);i<X.n;i++){
     const k=pos[X.t[i]]; if(k==null || k<need-1 || k<9) continue;
     const view={}; for(let q=Math.max(0,k-19);q<=k;q++) view[dates[q]]=raw.days[dates[q]];
-    try{ rows[i]=computeEpsRowForStock(tk,{days:view},filters,new Map([[tk,{cClose:X.c[i],sektor,name:tk}]])); }catch(e){}
+    try{ rows[i]=computeEpsRowForStock(tk,{days:view},filters,new Map([[tk,{cClose:X.c[i],sektor,name:tk}]])); }catch(e){ logErr("sbtEpsRows", e); }
   }
   return rows;
 }
@@ -33054,7 +33093,7 @@ async function sbtRun(){
         tested++;
         const liq=i=> X.c[i]>=cfg.minPrice && X.c[i]*X.v[i]>=cfg.minValueM*1e6;
         const memo=SBT_STRATS.map(()=>new Map());
-        const raw=(si,i)=>{ if(i<(SBT_STRATS[si].start||0)) return false; const m=memo[si]; if(m.has(i)) return m.get(i); let v=false; try{ v=!!SBT_STRATS[si].f(X,i); }catch(e){} m.set(i,v); return v; };
+        const raw=(si,i)=>{ if(i<(SBT_STRATS[si].start||0)) return false; const m=memo[si]; if(m.has(i)) return m.get(i); let v=false; try{ v=!!SBT_STRATS[si].f(X,i); }catch(e){ logErr("sbtRun", e); } m.set(i,v); return v; };
         // Kombinasi AND: preset "kejadian" (cross) dianggap aktif sampai 3 hari setelah terjadi; preset lain aktif selama kondisinya benar.
         const m=SBT_STRATS.length; let act=null;
         if(cfg.combo){
@@ -33220,13 +33259,13 @@ function sbtPersistLayak(){
     const R=SBT.results; if(!R||!SBT.meta) return;
     const keys=[...R.rows.filter(r=>!r.small&&r.ok).map(r=>r.key), ...R.combos.filter(r=>r.ok).map(r=>r.key), ...(R.manual||[]).filter(r=>r.ok).map(r=>r.key)].filter(k=>!k.includes("eps_"));
     localStorage.setItem(SBT_LAYAK_LS, JSON.stringify({ ranAt:(SBT.ranAt||new Date()).toISOString(), regime:SBT.cfg.regime, primary:SBT.cfg.primary, minN:SBT.cfg.minN, items:keys.map(k=>({key:k,label:sbtLabel(k)})) }));
-  }catch(e){}
+  }catch(e){ logErr("sbtPersistLayak", e); }
 }
 function sbtDashAlertHtml(){
-  let st=null; try{ st=JSON.parse(localStorage.getItem(SBT_LAYAK_LS)||"null"); }catch(e){}
+  let st=null; try{ st=JSON.parse(localStorage.getItem(SBT_LAYAK_LS)||"null"); }catch(e){ logErr("sbtDashAlertHtml", e); }
   if(!st) return "";
   const list=(typeof enriched==="function"?enriched():[]); if(!list.length) return "";
-  const rows=[]; (st.items||[]).forEach(it=>{ let h=[]; try{ h=sbtTodayHits(it.key,list,null); }catch(e){} if(h.length) rows.push({it,h}); });
+  const rows=[]; (st.items||[]).forEach(it=>{ let h=[]; try{ h=sbtTodayHits(it.key,list,null); }catch(e){ logErr("sbtDashAlertHtml", e); } if(h.length) rows.push({it,h}); });
   const ageD=Math.floor((Date.now()-new Date(st.ranAt).getTime())/864e5);
   const meta=`Verdict dari backtest ${new Date(st.ranAt).toLocaleDateString("id-ID")} (${ageD} hari lalu) · metode ${escapeHtml(st.primary)} · rezim ${escapeHtml(st.regime==="up"?"pasar naik":st.regime==="down"?"pasar turun":"semua")}`;
   const stale=ageD>7?` <span style="color:var(--gold);">⚠ sudah lebih dari 7 hari, jalankan ulang backtest</span>`:"";
@@ -33243,7 +33282,7 @@ async function sbtSaveForward(key){
     if(!state.epsRaw) return alert("Hasil scan Entry Price Scanner belum ada — jalankan scan di tab Entry Price Scanner dulu.");
     const f={ periode:state.epsFilters.periode, broker:state.epsFilters.broker }, sm=new Map(list.map(x=>[x.ticker,x]));
     epsRows=new Map();
-    Object.entries(state.epsRaw.byStock).forEach(([tk,raw])=>{ try{ const r=computeEpsRowForStock(tk,raw,f,sm); if(r) epsRows.set(tk,r); }catch(e){} });
+    Object.entries(state.epsRaw.byStock).forEach(([tk,raw])=>{ try{ const r=computeEpsRowForStock(tk,raw,f,sm); if(r) epsRows.set(tk,r); }catch(e){ logErr("sbtSaveForward", e); } });
   }
   const hits=sbtTodayHits(key,list,epsRows);
   if(!hits.length) return alert(`Tidak ada saham yang lolos "${sbtLabel(key)}" hari ini (dengan min harga & nilai transaksi yang sama seperti backtest).`);
@@ -33387,7 +33426,7 @@ async function sbtManRun(){
         const X=sbtBuildCtx(bars, SBT.ext&&SBT.ext[tk], SBT.fundMap&&SBT.fundMap[tk]);
         if(SBT.epsRaw && idx.some(si=>SBT_STRATS[si].eps)) X.epsRow=sbtEpsRows(X,tk,sektorMap[tk],epsFilters);
         const memo=idx.map(()=>new Map());
-        const raw=(q,i)=>{ const S=SBT_STRATS[idx[q]]; if(i<(S.start||0)) return false; const m=memo[q]; if(m.has(i)) return m.get(i); let v=false; try{ v=!!S.f(X,i); }catch(e){} m.set(i,v); return v; };
+        const raw=(q,i)=>{ const S=SBT_STRATS[idx[q]]; if(i<(S.start||0)) return false; const m=memo[q]; if(m.has(i)) return m.get(i); let v=false; try{ v=!!S.f(X,i); }catch(e){ logErr("sbtManRun", e); } m.set(i,v); return v; };
         const act=(q,i)=> SBT_STRATS[idx[q]].event ? (raw(q,i)||raw(q,i-1)||raw(q,i-2)) : raw(q,i);
         for(let i=SBT_START;i<X.n-1;i++){
           if(!(X.c[i]>=cfg.minPrice && X.c[i]*X.v[i]>=cfg.minValueM*1e6)) continue;
@@ -33585,10 +33624,10 @@ const ISC = Object.assign({
   try{
     const saved = JSON.parse(localStorage.getItem(LS_ISC_CFG) || "null");
     if(saved && typeof saved === "object") for(const k of Object.keys(ISC_DEFAULT)) if(saved[k] !== undefined) ISC[k] = saved[k];
-  }catch(e){}
+  }catch(e){ logErr("sbtTuneHtml", e); }
 })();
 function iscSaveCfg(){
-  try{ const o = {}; for(const k of Object.keys(ISC_DEFAULT)) o[k] = ISC[k]; localStorage.setItem(LS_ISC_CFG, JSON.stringify(o)); }catch(e){}
+  try{ const o = {}; for(const k of Object.keys(ISC_DEFAULT)) o[k] = ISC[k]; localStorage.setItem(LS_ISC_CFG, JSON.stringify(o)); }catch(e){ logErr("iscSaveCfg", e); }
 }
 
 const ISC_PRESETS = [
@@ -33979,10 +34018,10 @@ const LS_ISC_TGSENT = "ihsg_isc_tgsent_v1", LS_ISC_TGVERIFIED = "ihsg_isc_tgveri
 function iscTgVerifiedUrl(){ try{ return localStorage.getItem(LS_ISC_TGVERIFIED) || ""; }catch(e){ return ""; } }
 function iscTgSentLoad(){
   const d = iscWibDate();
-  try{ const o = JSON.parse(localStorage.getItem(LS_ISC_TGSENT) || "null"); if(o && o.d===d && Array.isArray(o.k)) return { d, k:new Set(o.k) }; }catch(e){}
+  try{ const o = JSON.parse(localStorage.getItem(LS_ISC_TGSENT) || "null"); if(o && o.d===d && Array.isArray(o.k)) return { d, k:new Set(o.k) }; }catch(e){ logErr("iscTgSentLoad", e); }
   return { d, k:new Set() };
 }
-function iscTgSentSave(st){ try{ localStorage.setItem(LS_ISC_TGSENT, JSON.stringify({ d:st.d, k:[...st.k] })); }catch(e){} }
+function iscTgSentSave(st){ try{ localStorage.setItem(LS_ISC_TGSENT, JSON.stringify({ d:st.d, k:[...st.k] })); }catch(e){ logErr("iscTgSentSave", e); } }
 
 async function iscPostIntraday(payload){
   const fnUrl = (state.telegramFunctionUrl || "").trim();
@@ -34040,7 +34079,7 @@ async function iscTelegramTest(){
     if(!Array.isArray(b.features) || !b.features.includes("intraday_alert"))
       return iscTgSet("Edge Function terhubung, tapi BELUM versi terbaru (belum mendukung sinyal intraday). Deploy ulang telegram-notifier/index.ts: supabase functions deploy telegram-notifier --no-verify-jwt", "down");
     await iscPostIntraday({ test:true });
-    try{ localStorage.setItem(LS_ISC_TGVERIFIED, fnUrl); }catch(e){}
+    try{ localStorage.setItem(LS_ISC_TGVERIFIED, fnUrl); }catch(e){ logErr("iscTelegramTest", e); }
     iscTgSet("✅ Terhubung & mendukung sinyal intraday — cek Telegram (2 pesan test).", "up");
   }catch(e){
     iscTgSet("❌ Gagal: " + e.message, "down");
@@ -34268,10 +34307,10 @@ var MSC_LS = "msci_sim_v1";
 var MSC = (typeof MSC === "object" && MSC) || (function(){
   const d = { usd:"", cutStd:"", cutSmall:"", minAtvr12:15, freeze:true, std:"", small:"", q:"", view:"ALL", sort:"ff", dir:"desc", limit:100,
               scTicker:"", scFF:"", scPrice:"", passAum:"", totFF:"" };
-  try{ const r = JSON.parse(localStorage.getItem(MSC_LS) || "null"); if(r && typeof r === "object") Object.assign(d, r); }catch(e){}
+  try{ const r = JSON.parse(localStorage.getItem(MSC_LS) || "null"); if(r && typeof r === "object") Object.assign(d, r); }catch(e){ logErr("renderSinyal", e); }
   return d;
 })();
-function mscSave(){ try{ localStorage.setItem(MSC_LS, JSON.stringify(MSC)); }catch(e){} }
+function mscSave(){ try{ localStorage.setItem(MSC_LS, JSON.stringify(MSC)); }catch(e){ logErr("mscSave", e); } }
 function mscNum(x){ if(x === null || x === undefined || x === "") return null; const v = Number(String(x).replace(",", ".")); return isFinite(v) ? v : null; }
 function mscSet(k, v){
   MSC[k] = (k === "freeze") ? !!v : (k === "limit") ? Number(v) : v;
@@ -34484,7 +34523,7 @@ function bhCache(){
 }
 function bhSave(){
   try{ localStorage.setItem(BH_LS, JSON.stringify({ v:1, t:bhCache() })); }
-  catch(e){ try{ const c = bhCache(); Object.keys(c).sort((a, b) => c[a].at - c[b].at).slice(0, Math.ceil(Object.keys(c).length / 2)).forEach(k => delete c[k]); localStorage.setItem(BH_LS, JSON.stringify({ v:1, t:c })); }catch(e2){} }
+  catch(e){ try{ const c = bhCache(); Object.keys(c).sort((a, b) => c[a].at - c[b].at).slice(0, Math.ceil(Object.keys(c).length / 2)).forEach(k => delete c[k]); localStorage.setItem(BH_LS, JSON.stringify({ v:1, t:c })); }catch(e2){ logErr("bhSave", e2); } }
 }
 function bhStrip(v){ if(v == null || v === "") return ""; return String(v).replace(/^[A-Z]+_(TYPE|BADGE|GROUP)_/, ""); }
 
@@ -34602,7 +34641,7 @@ async function bhRun(){
 function bhSet(k, v){ BH[k] = (k === "days" || k === "minTotal" || k === "minDelta") ? Number(v) : v; render(); }
 function bhSort(k){ if(BH.sort === k) BH.dir = BH.dir === "desc" ? "asc" : "desc"; else { BH.sort = k; BH.dir = k === "ticker" ? "asc" : "desc"; } render(); }
 function bhSel(tk){ BH.sel = BH.sel === tk ? null : tk; render(); }
-function bhClear(){ if(!confirm("Hapus cache hasil pindai pemegang saham di browser ini?")) return; BH_CACHE = {}; try{ localStorage.removeItem(BH_LS); }catch(e){} BH.msg = "Cache dihapus."; render(); }
+function bhClear(){ if(!confirm("Hapus cache hasil pindai pemegang saham di browser ini?")) return; BH_CACHE = {}; try{ localStorage.removeItem(BH_LS); }catch(e){ logErr("bhClear", e); } BH.msg = "Cache dihapus."; render(); }
 
 function renderHolders(){
   const sty = "background:color-mix(in srgb, currentColor 6%, transparent);border:1px solid var(--border);color:var(--text);font-size:12.5px;border-radius:8px;padding:8px 10px;";
