@@ -2505,7 +2505,7 @@ async function aiRun(){
   const focus=RT.sel?String(RT.sel).toUpperCase():"";
   const ask=focus?"Analisa saham "+focus+" dari data berikut (hanya baris yang memuat "+focus+"): apakah ada tanda akumulasi/distribusi, kekuatan beli, dan level risiko yang terlihat?\n\n":"Analisa kondisi tape berikut dan pilih saham yang paling layak dipantau.\n\n";
   const prompt=ask+aiSnapshot(focus);
-  RT.ai.busy=true; RT.ai.err=""; RT.ai.scope=focus; dyn();
+  RT.ai.busy=true; RT.ai.err=""; RT.ai.scope=focus; dyn(); X.toast("🤖 Mengirim data ke "+(gem?"Gemini":"Claude")+"… tunggu beberapa detik","up"); setTimeout(()=>{ const c=document.getElementById("rtAiCard"); if(c) c.scrollIntoView({block:"center",behavior:"smooth"}); },80);
   try{
     let r,j,txt;
     if(gem){
@@ -2528,11 +2528,11 @@ async function aiRun(){
   RT.ai.busy=false; dyn();
 }
 function aiHtml(){
-  const a=RT.ai; if(!a.busy&&!a.err&&!a.text) return "";
+  const a=RT.ai; if(!a||(!a.busy&&!a.err&&!a.text)) return "";
   const body=a.busy?'<div class="ex-mut">⏳ Menganalisa data tape…</div>':(a.err?'<div class="ex-warn">Gagal: '+E(a.err)+'<br>Cek penyedia, API key, dan nama model di panel Alat. Pesan "Failed to fetch" biasanya berarti jaringan atau ekstensi pemblokir memutus koneksi ke API.</div>':"")+(a.text?'<div style="white-space:pre-wrap;line-height:1.6;font-size:13px">'+E(a.text)+'</div><div class="ex-mut" style="margin-top:6px">'+(a.ts?new Date(a.ts).toLocaleTimeString("id-ID"):"")+(a.prov?" · "+E(a.prov):"")+(a.scope?" · fokus "+E(a.scope):" · seluruh pasar")+' · analisa data, bukan nasihat investasi</div>':"");
-  return '<div class="ex-card"><h3>🤖 Analisa AI <button class="ex-btn" data-act="rtAiRun" style="float:right"'+(a.busy?" disabled":"")+'>🔄 Analisa ulang</button></h3>'+body+'</div>';
+  return '<div class="ex-card" id="rtAiCard"><h3>🤖 Analisa AI <button class="ex-btn" data-act="rtAiRun" style="float:right"'+(a.busy?" disabled":"")+'>🔄 Analisa ulang</button></h3>'+body+'</div>';
 }
-X.act("rtAiRun",()=>{ aiRun(); });
+X.act("rtAiRun",()=>{ X.toast("🤖 Tombol Analisa AI ditekan…","up"); aiRun().catch(e=>{ console.error("[AI]",e); X.toast("Analisa AI error: "+(e&&e.message||e),"down"); }); });
 X.act("rtCopyDiag",()=>copy(JSON.stringify({stats:RT.st,cfg:{ws:CFG.ws,rest:CFG.rest,feed:CFG.feed,rejQuote:CFG.rejQuote,url:CFG.url},first:RT.first,restKeys:RT.restKeys,rest:RT.restRaw,unparsed:RT.samples},null,1),"Diagnostik disalin — tempel ke chat"));
 X.act("rtCopyMkt",()=>{       // CSV tabel Semua saham sesuai urutan sort yang sedang aktif
   const M=(RT.mkt||[]).slice(), c=RT.sort.rtm; if(c&&RT.mktCols[c.i]&&RT.mktCols[c.i].k){ const k=RT.mktCols[c.i].k; M.sort((a,b)=>{ const x=k(a),y=k(b); return (typeof x==="string"?x.localeCompare(y):x-y)*c.d; }); }
