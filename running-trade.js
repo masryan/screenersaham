@@ -306,6 +306,8 @@ async function pollOnce(){
     const sep=CFG.url.indexOf("?")>=0?"&":"?";
     const urls=tks.map(t=>CFG.url+sep+"symbols[]="+encodeURIComponent(t));
     if(CFG.feed||!urls.length) urls.unshift(CFG.url);   // feed seluruh pasar tiap tarikan: saham di luar giliran tidak tertinggal
+    const bigMin=CFG.minLot>0?CFG.minLot:(CFG.bigLot>0?CFG.bigLot:0);   // jalur khusus lot besar: minta Stockbit menyaring di server (param minimum_lot) supaya transaksi besar tidak tenggelam di feed ramai
+    if(bigMin>0&&CFG.feed) urls.unshift(CFG.url+sep+"minimum_lot="+Math.round(bigMin));
     const res=[]; for(let i=0;i<urls.length;i+=4){ const part=await Promise.all(urls.slice(i,i+4).map(u=>fetchOne(u))); part.forEach(p=>res.push(p)); }
     const flat=[]; res.forEach(r=>r.forEach(it=>flat.push(it)));
     flat.sort((a,b)=>a.ts-b.ts);                        // urut waktu lintas URL supaya tick-rule & dedup konsisten
