@@ -984,6 +984,12 @@ function view(){
     <button class="ex-btn" data-act="rtExpDl" title="Unduh semua tabel yang tampil sebagai satu file CSV">💾 Unduh semua (CSV)</button>
     <button class="ex-btn" data-act="rtExpXlsx" title="Unduh semua tabel yang tampil sebagai file Excel, satu sheet per tabel">📗 Unduh Excel (per sheet)</button>
     <button class="ex-btn" data-act="rtExpCopy">📋 Salin semua</button>
+    <button class="ex-btn" data-act="rtAiRun" title="Kirim ringkasan tabel yang sedang tampil ke Claude untuk dianalisa">🤖 Analisa AI</button>
+    <label class="rt-lk">🤖 Penyedia AI <select id="rtai-prov"><option value="anthropic"${(LS("rt_ai_prov","")||"anthropic")==="anthropic"?" selected":""}>Claude (Anthropic)</option><option value="gemini"${LS("rt_ai_prov","")==="gemini"?" selected":""}>Gemini (Google)</option></select></label>
+    <label class="rt-lk">🔑 API key Gemini <input id="rtai-gkey" type="password" autocomplete="off" placeholder="AIza…" value="${E(LS("rt_ai_gkey","")||"")}" style="width:150px"></label>
+    <label class="rt-lk">Model Gemini <input id="rtai-gmodel" type="text" value="${E(LS("rt_ai_gmodel","")||"gemini-2.5-flash")}" style="width:140px"></label>
+    <label class="rt-lk">🔑 API key Anthropic <input id="rtai-key" type="password" autocomplete="off" placeholder="sk-ant-…" value="${E(LS("rt_ai_key","")||"")}" style="width:150px"></label>
+    <label class="rt-lk">Model <input id="rtai-model" type="text" value="${E(LS("rt_ai_model","")||"claude-sonnet-5-5")}" style="width:140px"></label>
     <button class="ex-btn" data-act="rtDigestNow" title="Kirim ringkasan sekarang ke Telegram (perlu Bot Token & Chat ID di Pengaturan)">📨 Kirim digest sekarang</button>
     <label class="rt-lk">⚖️ Buy/Sell <select id="rtmode"><option value="win"${RT.mode==="win"?" selected":""}>Jendela akumulasi</option><option value="cum"${RT.mode==="cum"?" selected":""}>Sejak Mulai (hari ini)</option></select></label>
     <label class="rt-lk">📈 Analisa sinyal per <select id="rtgb">${Object.keys(GB).map(k=>`<option value="${k}"${RT.gb===k?" selected":""}>${GB[k]}</option>`).join("")}</select></label>
@@ -1911,7 +1917,7 @@ function dyn(){
   const flowHint=rk?`<div class="rt-flow ex-mut"><b>Cara pakai:</b> ① <b>Radar</b> = saham yang banyak sinyalnya → ② <b>Combo</b> = apakah benar-benar sedang dibeli sekarang → ③ <b>Lot besar</b> = ada uang besar? Perlu lebih dalam (HAKA, bandar, asing, sektor, gain)? Pilih tampilan <b>Lengkap</b>.</div>`:"";
   el.innerHTML=`${flowHint}<div class="ex-card">${statHtml}
     ${s.symBad>s.symOk?`<div class="ex-warn" style="margin-top:6px">Filter symbols[] tampaknya diabaikan Stockbit (respons berisi saham lain), jadi pemantauan per ticker tidak efektif. Kosongkan Ticker otomatis/manual untuk memakai seluruh pasar, atau kirim contoh respons ke chat.</div>`:""}${s.restErr?`<div class="ex-warn" style="margin-top:6px">REST: ${E(s.restErr)}</div>`:""}${s.trades>=30&&!s.brk?`<div class="ex-warn" style="margin-top:6px">Running trade tidak membawa kode broker (0 dari ${s.trades} transaksi), jadi kolom Beli → Jual, tabel Bandar, dan Asing kosong. ${CFG.bday?(RT.bdErr?`Cadangan Broker Summary harian gagal: <b>${E(RT.bdErr)}</b> — cek Token dan Endpoint Broker Summary di Pengaturan. `:`Cadangan aktif: <b>Broker Summary harian Stockbit</b> dipakai untuk kolom Top 3 broker (bertanda "harian"), sinyal 🐋 dan 🌍 (${Array.from(RT.bday.values()).filter(e=>e.ok).length} saham terambil). `):"Cadangan Broker Summary harian dimatikan di pengaturan. "} Nama field baris REST: <b>${E(RT.restKeys.join(", ")||"-")}</b>. Kirim isi Diagnostik (📋 Salin diagnostik) ke chat bila field broker ada tetapi namanya belum dikenali.</div>`:""}${fltChip}${secNote}${tokWarn}${lagWarn}${covWarn}${feedWarn}${warn}</div>
-  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${rk?radarHtml+comboHtml+scHtml+lotHtml:comboHtml+scHtml+radarHtml}
+  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${aiHtml()}${rk?radarHtml+comboHtml+scHtml+lotHtml:comboHtml+scHtml+radarHtml}
   ${rk?"":`  ${gainCard}
   ${gsCard}
   ${ghCard}
@@ -2471,6 +2477,62 @@ X.act("rtReset",()=>{
 const copy=(t,msg)=>{ try{ navigator.clipboard.writeText(t).then(()=>X.toast(msg,"up")); }catch(e){ X.toast("Gagal menyalin","down"); } };
 X.act("rtClearSig",()=>{ SV("rt_sig",[]); dyn(); });
 X.act("rtCopySig",()=>copy(["waktu,jenis,preset,ticker,harga,p5,p15,p30,info,status_zona,sl,tp1,hasil_tp_sl"].concat(sigs().map(g=>[new Date(g.ts).toISOString(),g.ty,'"'+(g.pr||"")+'"',g.tk,g.px,g.p5,g.p15,g.p30,'"'+(g.info||"")+'"',g.zs||"",g.sl||"",g.tp1||"",g.o===undefined?"":String(g.o)].join(","))).join("\n"),"Riwayat sinyal disalin"));
+/* ---------- Analisa AI: kirim ringkasan tabel ke Anthropic API langsung dari browser (kunci hanya di localStorage browser ini) ---------- */
+RT.ai={busy:false,err:"",prov:LS("rt_ai_by","")||"",text:LS("rt_ai_text","")||"",ts:LS("rt_ai_ts",0)||0,scope:LS("rt_ai_scope","")||""};
+const AI_SYS="Kamu analis saham intraday/swing Bursa Efek Indonesia. Kamu menerima ringkasan tabel Running Trade (tape) dalam CSV: nilai dalam Rupiah, volume dalam lot (1 lot = 100 lembar). Jawab dalam Bahasa Indonesia, ringkas dan berbasis data yang diberikan saja; jangan mengarang angka yang tidak ada. Struktur jawaban: (1) Kesimpulan pasar 2-3 kalimat; (2) 3-5 saham paling menarik dengan alasan konkret (nilai/lot beli, rasio beli, HAKA, konfluensi, broker) beserta risiko/kelemahannya; (3) saham yang perlu dihindari atau berpotensi distribusi; (4) catatan kualitas data (mis. sampel sedikit). Sebutkan bila data tidak cukup. Ini analisa data, bukan nasihat investasi.";
+function aiSnapshot(focus){
+  const ids=Object.keys(RT.tblData), out=[], maxRows=focus?400:18;
+  out.push("Waktu: "+new Date().toLocaleString("id-ID")+" | pasar "+(RT.st.open===false?"TUTUP":"buka")+" | transaksi di memori: "+RT.st.trades+" | jendela akumulasi "+CFG.accWin+" mnt | Min lot "+(CFG.minLot||0)+" | lot besar >= "+(CFG.bigLot||"-"));
+  ids.forEach(id=>{
+    let tl=tblLines(id); if(!tl) return;
+    const head=tl[0]; let body=tl.slice(1);
+    if(focus) body=body.filter(r=>r.split(",")[0].replace(/"/g,"").toUpperCase().indexOf(focus)===0||r.toUpperCase().indexOf(focus)>=0);
+    if(!body.length) return;
+    out.push("","## "+expName(id).replace(/<[^>]*>/g,""),head,...body.slice(0,maxRows));
+  });
+  return out.join("\n").slice(0,60000);
+}
+async function aiRun(){
+  if(RT.ai.busy) return;
+  const gv=id=>{ const e=document.getElementById(id); return e?e.value.trim():null; };
+  [["rtai-key","rt_ai_key"],["rtai-gkey","rt_ai_gkey"]].forEach(([i,k])=>{ const v=gv(i); if(v!=null) SV(k,v); });
+  [["rtai-model","rt_ai_model","claude-sonnet-5-5"],["rtai-gmodel","rt_ai_gmodel","gemini-2.5-flash"]].forEach(([i,k,d])=>{ const v=gv(i); if(v!=null) SV(k,v||d); });
+  const pe=document.getElementById("rtai-prov"); if(pe) SV("rt_ai_prov",pe.value);
+  const prov=LS("rt_ai_prov","")==="gemini"?"gemini":"anthropic", gem=prov==="gemini";
+  const key=(LS(gem?"rt_ai_gkey":"rt_ai_key","")||"").trim(), model=(LS(gem?"rt_ai_gmodel":"rt_ai_model","")||(gem?"gemini-2.5-flash":"claude-sonnet-5-5")).trim();
+  if(!key){ X.toast("Isi API key "+(gem?"Gemini":"Anthropic")+" dulu (panel Alat)","down"); return; }
+  if(!Object.keys(RT.tblData).length){ X.toast("Belum ada tabel — tekan ▶ Mulai dulu","down"); return; }
+  const focus=RT.sel?String(RT.sel).toUpperCase():"";
+  const ask=focus?"Analisa saham "+focus+" dari data berikut (hanya baris yang memuat "+focus+"): apakah ada tanda akumulasi/distribusi, kekuatan beli, dan level risiko yang terlihat?\n\n":"Analisa kondisi tape berikut dan pilih saham yang paling layak dipantau.\n\n";
+  const prompt=ask+aiSnapshot(focus);
+  RT.ai.busy=true; RT.ai.err=""; RT.ai.scope=focus; dyn();
+  try{
+    let r,j,txt;
+    if(gem){
+      r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":key},
+        body:JSON.stringify({systemInstruction:{parts:[{text:AI_SYS}]},contents:[{role:"user",parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:2500,temperature:0.4}})});
+      j=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error((j&&j.error&&j.error.message)||("HTTP "+r.status));
+      const c=j.candidates&&j.candidates[0]; txt=c&&c.content&&c.content.parts?c.content.parts.map(x=>x.text||"").join("\n").trim():"";
+      if(!txt&&j.promptFeedback&&j.promptFeedback.blockReason) throw new Error("Diblokir Gemini: "+j.promptFeedback.blockReason);
+    } else {
+      r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+        body:JSON.stringify({model,max_tokens:1500,system:AI_SYS,messages:[{role:"user",content:prompt}]})});
+      j=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error((j&&j.error&&j.error.message)||("HTTP "+r.status));
+      txt=(j.content||[]).map(c=>c.text||"").join("\n").trim();
+    }
+    RT.ai.text=txt||"(respons kosong)"; RT.ai.ts=Date.now(); RT.ai.prov=(gem?"Gemini ":"Claude ")+model;
+    SV("rt_ai_text",RT.ai.text); SV("rt_ai_ts",RT.ai.ts); SV("rt_ai_scope",focus); SV("rt_ai_by",RT.ai.prov);
+  }catch(e){ RT.ai.err=String(e&&e.message||e); }
+  RT.ai.busy=false; dyn();
+}
+function aiHtml(){
+  const a=RT.ai; if(!a.busy&&!a.err&&!a.text) return "";
+  const body=a.busy?'<div class="ex-mut">⏳ Menganalisa data tape…</div>':(a.err?'<div class="ex-warn">Gagal: '+E(a.err)+'<br>Cek penyedia, API key, dan nama model di panel Alat. Pesan "Failed to fetch" biasanya berarti jaringan atau ekstensi pemblokir memutus koneksi ke API.</div>':"")+(a.text?'<div style="white-space:pre-wrap;line-height:1.6;font-size:13px">'+E(a.text)+'</div><div class="ex-mut" style="margin-top:6px">'+(a.ts?new Date(a.ts).toLocaleTimeString("id-ID"):"")+(a.prov?" · "+E(a.prov):"")+(a.scope?" · fokus "+E(a.scope):" · seluruh pasar")+' · analisa data, bukan nasihat investasi</div>':"");
+  return '<div class="ex-card"><h3>🤖 Analisa AI <button class="ex-btn" data-act="rtAiRun" style="float:right"'+(a.busy?" disabled":"")+'>🔄 Analisa ulang</button></h3>'+body+'</div>';
+}
+X.act("rtAiRun",()=>{ aiRun(); });
 X.act("rtCopyDiag",()=>copy(JSON.stringify({stats:RT.st,cfg:{ws:CFG.ws,rest:CFG.rest,feed:CFG.feed,rejQuote:CFG.rejQuote,url:CFG.url},first:RT.first,restKeys:RT.restKeys,rest:RT.restRaw,unparsed:RT.samples},null,1),"Diagnostik disalin — tempel ke chat"));
 X.act("rtCopyMkt",()=>{       // CSV tabel Semua saham sesuai urutan sort yang sedang aktif
   const M=(RT.mkt||[]).slice(), c=RT.sort.rtm; if(c&&RT.mktCols[c.i]&&RT.mktCols[c.i].k){ const k=RT.mktCols[c.i].k; M.sort((a,b)=>{ const x=k(a),y=k(b); return (typeof x==="string"?x.localeCompare(y):x-y)*c.d; }); }
