@@ -40,7 +40,7 @@ const C=window.RTCore;
 const {E,LS,SV}=X;
 const DEF_URL="https://exodus.stockbit.com/order-trade/running-trade?sort=DESC&limit=80&order_by=RUNNING_TRADE_ORDER_BY_TIME";
 const CFG=Object.assign({ws:true,rest:true,url:DEF_URL,pollSec:3,tickers:"",hakaWin:5,accWin:15,
-  hakaMinJt:300,hakaRatio:65,bigJt:50,accMinJt:200,accRatio:55,brkMinJt:100,minTrades:10,onlyOwn:false,onlyBull:false,tg:false,tick:true,auto:true,perPoll:5,adapt:true,refAdvM:20,bn:false,snd:false,feed:true,minLot:0,bigLot:0,hakaMinLot:0,accMinLot:0,brkMinLot:0,pxMin:0,pxMax:0,rejQuote:true,bigAlert:true,momAlert:true,confMin:3,confAlert:true,hoverPause:true,cost:0.4,digest:false,digestMin:30,digestN:5,digestClose:true,bday:true,cloud:false,cloudMin:10,comboMin:5,comboLive:90,comboFreq:12,cmbAlert:false,cmbAlertN:15,cmbAlertJumbo:true,cmbAlertCd:30},LS("rt_cfg",{}));
+  hakaMinJt:300,hakaRatio:65,bigJt:50,accMinJt:200,accRatio:55,brkMinJt:100,minTrades:10,onlyOwn:false,onlyBull:false,tg:false,tick:true,auto:true,perPoll:5,adapt:true,refAdvM:20,bn:false,snd:false,feed:true,dropCross:true,minLot:0,bigLot:0,hakaMinLot:0,accMinLot:0,brkMinLot:0,pxMin:0,pxMax:0,rejQuote:true,bigAlert:true,momAlert:true,confMin:3,confAlert:true,hoverPause:true,cost:0.4,digest:false,digestMin:30,digestN:5,digestClose:true,bday:true,cloud:false,cloudMin:10,comboMin:5,comboLive:90,comboFreq:12,cmbAlert:false,cmbAlertN:15,cmbAlertJumbo:true,cmbAlertCd:30},LS("rt_cfg",{}));
 // URL lama tersimpan di localStorage memakai order_by salah (RUN_TRADE_...): perbaiki otomatis. trade_number dibuang karena itu kursor tetap (data basi).
 CFG.url=String(CFG.url||DEF_URL).replace("RUN_TRADE_ORDER_BY_TIME","RUNNING_TRADE_ORDER_BY_TIME").replace(/([?&])trade_number=\d*&?/,"$1").replace(/[?&]$/,"");
 { const D={zoneOnly:false,rrMin:1.5,confScr:true,tgPlan:false,tgPlanScore:75,favBrk:"",favAlert:false,modal:0,riskPct:1,minRate:0,persMin:0,confSec:true,liqPos:25,freshHour:18,gainMin:2,gainAlert:true,gainBase:"close",gainFlow:"all",qscan:false,gainRec:true,exitAlert:true,exitDrop:2,gAlHaka:0,gAlHigh:0,autoGh:true,scSlot:5,scBuy:55,scMin:3,scTrx:3,scMax:30}; for(const k in D) if(CFG[k]===undefined) CFG[k]=D[k]; }
@@ -50,6 +50,7 @@ const RT={on:false,lastTs:{},first:[],diagOpen:false,view:LS("rt_view","ringkas"
 /* ---------- util ---------- */
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const pick=(o,ks)=>{ for(const k of ks){ if(o[k]!=null&&o[k]!=="") return o[k]; } return null; };
+function trimSet(S,max,drop){ if(S.size<=max) return; let n=0; for(const k of S.keys()){ S.delete(k); if(++n>=drop) break; } }   // Set/Map menyimpan urutan masuk: yang dibuang selalu yang tertua
 const toNum=v=>v==null?NaN:+String(v).replace(/,/g,"");
 const fv=n=>{ const a=Math.abs(n),s=n<0?"-":""; return s+(a>=1e9?(a/1e9).toFixed(2)+" M":a>=1e6?(a/1e6).toFixed(0)+" jt":Math.round(a/1e3)+" rb"); };
 const fpx=n=>new Intl.NumberFormat("id-ID").format(n);
@@ -160,15 +161,15 @@ function ingest(o,src,ts0){
   const idc=v=>v==null||v===""||String(v)==="0"?null:v, id=idc(pick(o,["trade_number","trade_id","tn"]))!=null?idc(pick(o,["trade_number","trade_id","tn"])):idc(o.id);   // id REST Stockbit selalu "0" -> jangan dipakai sebagai kunci dedup (semua transaksi satu saham akan dianggap sama)
   const buyer=brkOf(o,"B"), seller=brkOf(o,"S");
   const ts=ts0>0?ts0:Date.now();
-  const oid=pick(o,["group_order_number","buy_order_number"]), bF=forOf(o,"B"), sF=forOf(o,"S");
+  const nzv=v=>v!=null&&v!==""&&String(v)!=="0"?v:null, oidB=nzv(o.buy_order_number), oidS=nzv(o.sell_order_number), oidG=nzv(o.group_order_number), bF=forOf(o,"B"), sF=forOf(o,"S");   // REST Stockbit mengisi "0" bila tidak ada nomor order: jangan dianggap satu order
   const key=id!=null?tk+"#"+id:(src==="rest"?[tk,pick(o,["time","t"]),px,lot,buyer,seller].join("|"):null);
-  if(key){ if(RT.seen.has(key)) return true; RT.seen.add(key); if(RT.seen.size>40000) RT.seen.clear(); }
+  if(key){ if(RT.seen.has(key)) return true; RT.seen.add(key); trimSet(RT.seen,60000,20000); }
   // dedup lintas sumber: transaksi yang sama bisa datang dari WS dan REST dengan id berbeda. Sidik jari = ticker|jam|harga|lot|broker.
   // Kemunculan ke-n dari satu sumber dianggap duplikat kalau sumber lain sudah punya >= n (transaksi kembar asli tetap terhitung).
   const tm=hms(pick(o,["time","t"])), fp=tm?[tk,tm,px,lot,buyer||"",seller||""].join("|"):null;
   if(fp){
     const me=src==="ws"?"w":"r", ot=me==="w"?"r":"w"; let e=RT.fp.get(fp);
-    if(!e){ e={w:0,r:0}; RT.fp.set(fp,e); if(RT.fp.size>40000) RT.fp.clear(); }
+    if(!e){ e={w:0,r:0}; RT.fp.set(fp,e); trimSet(RT.fp,60000,20000); }
     e[me]++; if(e[ot]>=e[me]){ RT.st.dup++; return true; }
   }
   let side=sideOf(o), est=false;
@@ -178,7 +179,9 @@ function ingest(o,src,ts0){
   }
   RT.last[tk]=px; RT.lastTs[tk]=Math.max(RT.lastTs[tk]||0,ts); if(side) RT.lastSide[tk]=side;
   if(!side) return false;
-  const t={tk,px,lot,side,est,k:key||null,buyer,seller,ts,oid:oid!=null?String(oid):null,bF,sF,src:src==="ws"?"w":"r"};
+  // transaksi silang: broker pembeli = broker penjual -> bukan tekanan beli/jual sungguhan (harga tetap tercatat di atas, tapi tidak masuk HAKA/HAKI/akumulasi)
+  if(CFG.dropCross!==false&&buyer&&seller&&buyer===seller){ RT.st.cross=(RT.st.cross||0)+1; RT.st.crossV=(RT.st.crossV||0)+px*lot*100; return true; }
+  const t={tk,px,lot,side,est,k:key||null,buyer,seller,ts,oid:(()=>{ const v=(side==="B"?oidB:oidS)||oidG; return v!=null?String(v):null; })(),bF,sF,src:src==="ws"?"w":"r"};
   RT.trades.push(t); cumAdd(t); comboAdd(t);
   RT.dirty++; RT.st.trades++; if(buyer||seller) RT.st.brk++; if(est) RT.st.est++; if(t.src==="w") RT.st.nw++; else RT.st.nr++;
   if(RT.trades.length>150000) RT.trades.splice(0,25000);
@@ -195,7 +198,7 @@ function walk(x,d,f){
 /* ---------- simpan/pulihkan transaksi (tahan refresh halaman) ---------- */
 const KEEP=65*60000;     // sedikit di atas jendela terpanjang (60 menit)
 const packT=x=>[x.tk,x.px,x.lot,x.side==="B"?1:0,x.est?1:0,x.ts,x.buyer||"",x.seller||"",x.oid||"",(x.bF?1:0)+(x.sF?2:0),x.k||"",x.src==="w"?1:0];
-const unpackT=a=>({tk:a[0],px:a[1],lot:a[2],side:a[3]?"B":"S",est:!!a[4],ts:a[5],buyer:a[6]||null,seller:a[7]||null,oid:a[8]||null,bF:!!(a[9]&1),sF:!!(a[9]&2),k:a[10]||null,src:a[11]?"w":"r"});
+const unpackT=a=>({tk:a[0],px:a[1],lot:a[2],side:a[3]?"B":"S",est:!!a[4],ts:a[5],buyer:a[6]||null,seller:a[7]||null,oid:a[8]&&a[8]!=="0"?a[8]:null,bF:!!(a[9]&1),sF:!!(a[9]&2),k:a[10]||null,src:a[11]?"w":"r"});
 /* ---------- IndexedDB: cadangan buffer transaksi besar (localStorage hanya muat ±8.000 transaksi) ---------- */
 const IDB={db:null,ok:typeof indexedDB!=="undefined",at:0,busy:false,dirty:-1,fail:0};
 const idbDb=()=>IDB.db?Promise.resolve(IDB.db):new Promise((res,rej)=>{ try{ const r=indexedDB.open("rt_store",1); r.onupgradeneeded=()=>{ r.result.createObjectStore("kv"); }; r.onsuccess=()=>{ IDB.db=r.result; res(IDB.db); }; r.onerror=()=>rej(r.error); }catch(e){ rej(e); } });
@@ -272,7 +275,7 @@ window.addEventListener("message",e=>{
 /* ---------- sumber 2: REST polling (paralel, tanpa jeda mati) ---------- */
 async function fetchOne(u){
   const want=(u.match(/symbols\[\]=([A-Za-z0-9]+)/)||[])[1];
-  let cursor=null, all=[], dt=null, capped=false; const maxPg=want?3:8;
+  let cursor=null, all=[], dt=null, capped=false; const isFeed=!want&&u.indexOf("minimum_lot=")<0, maxPg=want?3:(isFeed&&RT.gapFeedAt&&Date.now()-RT.gapFeedAt<30000?14:8);
   for(let pg=0;pg<maxPg;pg++){                    // trade_number = kursor: ambil halaman lebih lama kalau 1 halaman penuh transaksi baru (feed pasar: sampai 8 halaman)
     const r=await stockbitRawRequest(cursor?u+"&trade_number="+cursor:u);
     if(r.error){ RT.st.restErr=r.error; break; }
@@ -289,6 +292,14 @@ async function fetchOne(u){
     if(fresh<items.length||!tn.length) break;        // sudah menyentuh data yang pernah diproses
     const nx=Math.min(...tn); if(nx===cursor) break; cursor=nx;
     if(pg===maxPg-1) capped=true;                    // halaman terakhir masih penuh transaksi baru: sebagian mungkin terlewat
+  }
+  if(isFeed&&all.length){            // cakupan: trade_number berurutan di seluruh pasar -> lompatan antar tarikan = transaksi yang terlewat (dikoreksi kepadatan baris yang tampil)
+    const tnA=all.map(o=>toNum(o.trade_number)).filter(n=>n>0);
+    if(tnA.length){ const C=RT.cov, mx=Math.max(...tnA), mn=Math.min(...tnA), dens=Math.min(1,tnA.length/Math.max(1,mx-mn+1));
+      C.d=C.d?C.d*0.8+dens*0.2:dens; if(mx<C.prevMax) C.prevMax=0;
+      const nw=C.prevMax>0?tnA.filter(n=>n>C.prevMax).length:tnA.length; C.got+=nw;
+      if(capped&&C.prevMax>0&&mn>C.prevMax) C.miss+=Math.round((mn-C.prevMax-1)*C.d);
+      C.prevMax=mx; }
   }
   if(capped){ RT.gap=RT.gap||{}; RT.st.gapN=(RT.st.gapN||0)+1; if(want) RT.gap[want]=Date.now(); else RT.gapFeedAt=Date.now(); }
   const tsOf=o=>{ const m=String(pick(o,["time","t"])||"").match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/); if(!dt||!m) return 0;
@@ -602,6 +613,23 @@ function repeatRaw(){
   });
   return out.sort((p,q)=>q.v-p.v).slice(0,40);
 }
+// order besar dipecah: transaksi dengan nomor order sama (buy_order_number / sell_order_number / group_order_number) satu saham & satu sisi
+function splitRaw(){
+  const now=Date.now(), from=now-CFG.accWin*60000, m=new Map(), own=X.ownTickers(), out=[];
+  for(const x of RT.trades){
+    if(!x.oid||x.ts<from) continue;
+    const k=x.tk+"|"+x.side+"|"+x.oid; let a=m.get(k);
+    if(!a){ a={tk:x.tk,side:x.side,n:0,tl:0,v:0,t0:x.ts,t1:x.ts,lo:x.px,hi:x.px,mx:0,br:""}; m.set(k,a); }
+    a.n++; a.tl+=x.lot; a.v+=x.px*x.lot*100; if(x.ts<a.t0) a.t0=x.ts; if(x.ts>a.t1) a.t1=x.ts; if(x.px<a.lo) a.lo=x.px; if(x.px>a.hi) a.hi=x.px; if(x.lot>a.mx) a.mx=x.lot;
+    const br=x.side==="B"?x.buyer:x.seller; if(br) a.br=br;
+  }
+  m.forEach(a=>{
+    if(a.n<3||a.v<thr(a.tk,CFG.bigJt)||!okTk(a.tk,1e9,own)) return;
+    const age=Math.round((now-a.t1)/1000);
+    out.push({tk:a.tk,side:a.side,n:a.n,tl:a.tl,v:a.v,avg:a.tl/a.n,mx:a.mx,lo:a.lo,hi:a.hi,br:a.br,span:Math.round((a.t1-a.t0)/1000),age,alive:age<=90});
+  });
+  return out.sort((p,q)=>q.v-p.v).slice(0,40);
+}
 const repeatList=()=>memo("r",repeatRaw);
 const hakaList=()=>memo("h",hakaRaw), accList=()=>memo("a",accRaw), marketList=()=>memo("m",marketRaw), brokerList=()=>memo("b",brokerRaw), foreignList=()=>memo("f",foreignRaw), accelMap=()=>memo("x",accelRaw);
 
@@ -815,7 +843,7 @@ function calRun(){
     <div class="ex-wrap"><table class="ex-tbl"><thead><tr><th>Metrik</th><th>Stockbit</th><th>Aplikasi</th><th>Selisih (aplikasi vs Stockbit)</th></tr></thead><tbody>${rows}</tbody></table></div>${verdict}
     ${why.length?`<div style="margin-top:6px;line-height:1.55"><b>Kemungkinan penyebab selisih</b><br>${why.map(w=>"▸ "+w).join("<br>")}</div>`:(okTot?"":`<div class="ex-mut">Tidak ada penyebab teknis yang terdeteksi; selisih kecil bisa berasal dari beda waktu pengambilan data.</div>`)}`;
 }
-const TBL_NAMES={rtg:"📈 Gain harian",rtgh:"📆 Riwayat gainer",rtgs:"🏭 Gainer per sektor",rtsk:"🏭 Sektor",rtrp:"🔁 Order berulang",rths:"📈 Hit-rate sinyal",rtbs:"⚖️ Buy vs Sell",rtm:"📊 Semua saham",rtb:"🐘 Lot besar",rtscn:"🔍 TradeBook Scanner",rtcf:"🎯 Konfluensi",rth:"🔥 HAKA",rta:"🧲 Terakumulasi",rtk:"🐋 Bandar",rtf:"🌍 Asing",rtt:"Transaksi terbaru"};
+const TBL_NAMES={rtg:"📈 Gain harian",rtgh:"📆 Riwayat gainer",rtgs:"🏭 Gainer per sektor",rtsk:"🏭 Sektor",rtrp:"🔁 Order berulang",rtsp:"🧩 Order besar dipecah",rths:"📈 Hit-rate sinyal",rtbs:"⚖️ Buy vs Sell",rtm:"📊 Semua saham",rtb:"🐘 Lot besar",rtscn:"🔍 TradeBook Scanner",rtcf:"🎯 Konfluensi",rth:"🔥 HAKA",rta:"🧲 Terakumulasi",rtk:"🐋 Bandar",rtf:"🌍 Asing",rtt:"Transaksi terbaru"};
 function colPanel(){
   const el=document.getElementById("rtColCard"); if(!el) return; const ids=Object.keys(TBL_NAMES).filter(i=>RT.colReg[i]);
   el.innerHTML=`<h3>🧩 Atur kolom tampil</h3><div class="ex-mut">Centang kolom yang ingin ditampilkan (kolom pertama selalu tampil). Pengaturan tersimpan. Kolom tambahan v3.12 (Ukuran posisi, Likuiditas, Konfirmasi jendela, Bertahan, Arah sektor, Broker favorit) tersembunyi sampai Anda mencentangnya; Ukuran posisi dan Broker favorit muncul otomatis begitu Modal / broker favorit diisi.</div>`+(ids.length?ids.map(id=>{ const hd=hidOf(id);
@@ -984,12 +1012,20 @@ function view(){
     <button class="ex-btn" data-act="rtExpDl" title="Unduh semua tabel yang tampil sebagai satu file CSV">💾 Unduh semua (CSV)</button>
     <button class="ex-btn" data-act="rtExpXlsx" title="Unduh semua tabel yang tampil sebagai file Excel, satu sheet per tabel">📗 Unduh Excel (per sheet)</button>
     <button class="ex-btn" data-act="rtExpCopy">📋 Salin semua</button>
-    <button class="ex-btn" data-act="rtAiRun" title="Kirim ringkasan tabel yang sedang tampil ke Claude untuk dianalisa">🤖 Analisa AI</button>
+    <button class="ex-btn" data-act="rtAiRun" title="Kirim ringkasan tabel yang sedang tampil ke AI untuk dianalisa">🤖 Analisa AI</button>
+    <button class="ex-btn" data-act="rtEod" title="Nilai sinyal hari ini terhadap harga transaksi terakhir">📊 Evaluasi hari ini</button>
+    <button class="ex-btn" data-act="rtEodSend" title="Hitung lalu kirim ke Telegram">📨 Kirim evaluasi</button>
+    <label class="rt-lk" title="Kirim evaluasi sinyal otomatis sekali per hari bursa setelah 16:00 WIB (Telegram harus sudah diatur)"><input id="rtx-eod" type="checkbox"${LS("rt_eod",true)?" checked":""}> Evaluasi otomatis 16:00</label>
+    <label class="rt-lk" title="Buang transaksi yang broker pembelinya sama dengan broker penjual (silang): bukan tekanan beli/jual sungguhan"><input id="rtx-cross" type="checkbox"${CFG.dropCross!==false?" checked":""}> Abaikan transaksi silang broker</label>
+    <button class="ex-btn" data-act="rtHealth" title="Periksa token, REST, cakupan data, dan koneksi dalam satu klik">🩺 Cek kesehatan data</button>
     <label class="rt-lk">🤖 Penyedia AI <select id="rtai-prov"><option value="anthropic"${(LS("rt_ai_prov","")||"anthropic")==="anthropic"?" selected":""}>Claude (Anthropic)</option><option value="gemini"${LS("rt_ai_prov","")==="gemini"?" selected":""}>Gemini (Google)</option></select></label>
-    <label class="rt-lk">🔑 API key Gemini <input id="rtai-gkey" type="password" autocomplete="off" placeholder="AIza…" value="${E(LS("rt_ai_gkey","")||"")}" style="width:150px"></label>
-    <label class="rt-lk">Model Gemini <input id="rtai-gmodel" type="text" value="${E(LS("rt_ai_gmodel","")||"gemini-3.5-flash-lite")}" style="width:140px"></label>
-    <label class="rt-lk">🔑 API key Anthropic <input id="rtai-key" type="password" autocomplete="off" placeholder="sk-ant-…" value="${E(LS("rt_ai_key","")||"")}" style="width:150px"></label>
-    <label class="rt-lk">Model <input id="rtai-model" type="text" value="${E(LS("rt_ai_model","")||"claude-sonnet-5-5")}" style="width:140px"></label>
+    <label class="rt-lk">🔑 API key Claude <input id="rtai-key" type="password" autocomplete="off" placeholder="sk-ant-…" value="${E(LS("rt_ai_key","")||"")}" style="width:140px"></label>
+    <label class="rt-lk">Model Claude <input id="rtai-model" type="text" value="${E(LS("rt_ai_model","")||"claude-sonnet-5-5")}" style="width:130px"></label>
+    <label class="rt-lk">🔑 API key Gemini <input id="rtai-gkey" type="password" autocomplete="off" placeholder="AIza…" value="${E(LS("rt_ai_gkey","")||"")}" style="width:140px"></label>
+    <label class="rt-lk">Model Gemini <input id="rtai-gmodel" type="text" value="${E(LS("rt_ai_gmodel","")||"gemini-3.5-flash-lite")}" style="width:130px"></label>
+    <label class="rt-lk" title="Kunci disimpan sebagai secret di Supabase (Edge Function ai-proxy), bukan di browser"><input id="rtai-px" type="checkbox"${LS("rt_ai_px",false)?" checked":""}> Lewat server (ai-proxy)</label>
+    <label class="rt-lk"><input id="rtai-tg" type="checkbox"${LS("rt_ai_tg",false)?" checked":""}> Kirim hasil AI ke Telegram</label>
+    <label class="rt-lk" title="Hanya hari bursa 09:05–15:50 WIB, selama tab Running Trade terbuka dan merekam. Memakai kuota API tiap kali jalan."><input id="rtai-auto" type="checkbox"${LS("rt_ai_auto",false)?" checked":""}> Analisa otomatis tiap <input id="rtai-min" type="number" min="10" step="5" value="${+LS("rt_ai_min",30)||30}" style="width:54px"> mnt</label>
     <button class="ex-btn" data-act="rtDigestNow" title="Kirim ringkasan sekarang ke Telegram (perlu Bot Token & Chat ID di Pengaturan)">📨 Kirim digest sekarang</button>
     <label class="rt-lk">⚖️ Buy/Sell <select id="rtmode"><option value="win"${RT.mode==="win"?" selected":""}>Jendela akumulasi</option><option value="cum"${RT.mode==="cum"?" selected":""}>Sejak Mulai (hari ini)</option></select></label>
     <label class="rt-lk">📈 Analisa sinyal per <select id="rtgb">${Object.keys(GB).map(k=>`<option value="${k}"${RT.gb===k?" selected":""}>${GB[k]}</option>`).join("")}</select></label>
@@ -1047,7 +1083,7 @@ function sortClick(th){
   if(!c||c.i!==idx) RT.sort[id]={i:idx,d:first}; else if(c.d===first) RT.sort[id]={i:idx,d:-first}; else delete RT.sort[id];
   SV("rt_sort",RT.sort); dyn();
 }
-const tkc=tk=>`<b class="rt-tk" data-rt-full="${E(tk)}" title="Klik: buka Detail Emiten (analisa lengkap)">${E(tk)}</b> <span class="rt-tk" data-rt-tk="${E(tk)}" title="Detail running trade: price ladder, broker, aliran per menit">🔎</span>${badges(tk)}`;
+const tkc=tk=>`<b class="rt-tk" data-rt-full="${E(tk)}" title="Klik: buka Detail Emiten (analisa lengkap)">${E(tk)}</b> <span class="rt-tk" data-rt-tk="${E(tk)}" title="Detail running trade: price ladder, broker, aliran per menit">🔎</span> <span class="rt-tk" data-rt-ai="${E(tk)}" title="Analisa AI khusus saham ini">🤖</span>${badges(tk)}`;
 const tierTxt=t=>t>=3?"🐘🐘🐘 MEGA":t===2?"🐘🐘 JUMBO":t===1?"🐘 BESAR":"";
 const tcls=t=>t?"rt-l"+t:"";
 const sgn=n=>`<span class="${n>=0?"ex-up":"ex-dn"}">${n>=0?"+":"−"}${fpx(Math.abs(n))}</span>`;
@@ -1783,7 +1819,7 @@ function dyn(){
     RT.bdWant=Array.from(new Set(lack.sort((p,q)=>(q.tv||0)-(p.tv||0)).map(a=>a.tk))).slice(0,40);
   }
   const bsHead=RT.mode==="cum"?`sejak Mulai${RT.cumDay?" · "+E(RT.cumDay):""}`:`${CFG.accWin} menit terakhir`;
-  const RP=repeatList().filter(fz);
+  const RP=repeatList().filter(fz), SP=memo("sp",splitRaw).filter(fz);
   /* ---------- Combo Running Trade + Emiten teraktif (mengikuti Min lot & filter terpusat) ---------- */
   const ownCm=X.ownTickers(), nowC=Date.now(), mmss=v=>{ v=Math.round(v); return String(Math.floor(v/60)).padStart(2,"0")+":"+String(v%60).padStart(2,"0"); };
   const sgH=new Set(H.map(a=>a.tk)), sgA=new Set(A.map(a=>a.tk)), sgB=new Set(B.filter(whale).map(a=>a.tk)), sgF=new Set(F.filter(a=>a.net>0).map(a=>a.tk)), sgC=new Map(CF.map(a=>[a.tk,a.n]));
@@ -1830,6 +1866,10 @@ function dyn(){
     {h:"Harga",k:a=>a.hi,r:a=>a.lo===a.hi?fpx(a.lo):fpx(a.lo)+"–"+fpx(a.hi)},{h:"Interval rata² (dtk)",k:a=>a.mean,r:a=>a.mean.toFixed(1)},
     {h:"Pola",s:1,k:a=>a.reg?"1":"0",r:a=>a.reg?`<span title="Jarak antar transaksi sangat teratur (CV ${a.cv.toFixed(2)}): ciri algo/iceberg">🤖 Teratur</span>`:`<span class="ex-mut" title="CV ${a.cv.toFixed(2)}">Acak</span>`},
     {h:"Terakhir (dtk)",k:a=>a.age,r:a=>a.age}];
+  const spC=[{h:"Ticker",s:1,k:a=>a.tk,r:a=>tkc(a.tk)},{h:"Sisi",s:1,k:a=>a.side,r:a=>`<span class="${a.side==="B"?"ex-up":"ex-dn"}">${a.side==="B"?"HAKA":"HAKI"}</span>`},{h:"Pecahan",k:a=>a.n,r:a=>a.n},
+    {h:"Total lot",k:a=>a.tl,r:a=>fpx(a.tl)},{h:"Total nilai",k:a=>a.v,r:a=>fv(a.v)},{h:"Rata² lot",k:a=>a.avg,r:a=>fpx(Math.round(a.avg))},{h:"Lot terbesar",k:a=>a.mx,r:a=>fpx(a.mx)},
+    {h:"Harga",k:a=>a.hi,r:a=>a.lo===a.hi?fpx(a.lo):fpx(a.lo)+"–"+fpx(a.hi)},{h:"Broker",s:1,k:a=>a.br,r:a=>a.br?`<b>${E(a.br)}</b>`:"-"},{h:"Durasi (dtk)",k:a=>a.span,r:a=>a.span},
+    {h:"Status",s:1,k:a=>a.alive?"1":"0",r:a=>a.alive?`<span class="ex-up">⏳ masih berjalan</span>`:`<span class="ex-mut">selesai</span>`},{h:"Terakhir (dtk)",k:a=>a.age,r:a=>a.age}];
   const useOpen=CFG.gainBase==="open", baseTxt=useOpen?"open hari ini":"close kemarin";
   const gMark=(src,ok)=>(src===ok||src==="quote")?"":` <small class="ex-mut" title="${ok==="flows"?"Acuan dari data Screener (perkiraan), bukan dari tabel flows":src==="screener"?"Open dari data Screener (perkiraan)":"Open = transaksi pertama sejak Mulai direkam (bukan open resmi bila perekaman dimulai setelah 09:03 WIB)"}">~</small>`;
   const gP=(v,bold)=>v==null?"-":`<span class="${v>=0?"ex-up":"ex-dn"}">${bold?"<b>"+pctS(v)+"</b>":pctS(v)}</span>`;
@@ -1911,13 +1951,15 @@ function dyn(){
     ${stbl("rtb",trCols,bigs,"Belum ada transaksi lot besar di jendela ini.",{max:60,cls:x=>tcls(x.tier),core:["Ticker","Harga","Lot","Nilai","Sisi","Level"]})}</div>`;
   const connFull=`    ${RT.on?"🟢 Merekam":"⚪ Berhenti"}${RT.frozen?" · ⏸ <b>Tampilan dibekukan</b> (data tetap direkam)":""}${s.open===false?` · 🔒 Pasar tutup (data terakhir ${E(s.dataDate||"-")})`:""}${lagTxt}${tokTxt} · WS: ${s.frames} frame (${s.parsed} terbaca, ${s.unparsed} tidak terbaca${s.quote?", "+s.quote+" mirip kuotasi ditolak":""}) · REST: ${s.rest} baris${CFG.rest?` (${CFG.feed?"seluruh pasar"+(s.watch?" + "+s.watch+" ticker bergiliran":""):s.watch?s.watch+" ticker bergiliran":"seluruh pasar"})`:""}${s.restAt?" · terakhir "+new Date(s.restAt).toLocaleTimeString("id-ID"):""}
     · ${s.trades} transaksi di memori (${s.trades?Math.round(s.brk/s.trades*100):0}% bertanda broker)${s.restored?` (${s.restored} dipulihkan)`:""}${s.est?` (${s.est} sisi ditebak ~)`:""}${s.dup?` · ${s.dup} duplikat WS/REST dibuang`:""} · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""}`;
-  const statCompact=`${RT.on?"🟢 Merekam":"⚪ Berhenti"}${RT.frozen?" · ⏸ <b>Tampilan dibekukan</b>":""}${s.open===false?` · 🔒 Pasar tutup (data terakhir ${E(s.dataDate||"-")})`:""}${lagTxt}${tokTxt} · ${fpx(s.trades)} transaksi · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""} <button class="ex-btn" data-act="rtConn" style="font-size:11px;padding:1px 8px" title="Frame WebSocket, baris REST, duplikat, persen transaksi bertanda broker">${RT.connOpen?"▾":"▸"} detail koneksi</button>`;
+  const covP=RT.cov&&RT.cov.got>=300?RT.cov.got/(RT.cov.got+RT.cov.miss)*100:null;
+  const covTxt=covP==null?"":` · <span class="${covP>=95?"ex-up":covP>=85?"ex-mut":"ex-dn"}" title="Perkiraan persen transaksi pasar yang berhasil ditangkap (dari lompatan trade_number). Di bawah 90%: perkecil Interval REST atau isi Min lot agar jalur lot besar aktif.">cakupan ${covP.toFixed(0)}%</span>`;
+  const statCompact=`${RT.on?"🟢 Merekam":"⚪ Berhenti"}${RT.frozen?" · ⏸ <b>Tampilan dibekukan</b>":""}${s.open===false?` · 🔒 Pasar tutup (data terakhir ${E(s.dataDate||"-")})`:""}${lagTxt}${tokTxt} · ${fpx(s.trades)} transaksi${covTxt} · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""} <button class="ex-btn" data-act="rtConn" style="font-size:11px;padding:1px 8px" title="Frame WebSocket, baris REST, duplikat, persen transaksi bertanda broker">${RT.connOpen?"▾":"▸"} detail koneksi</button>`;
   const emptyWarn=(RT.on&&!s.trades&&s.open!==false&&Date.now()-(s.startAt||0)>8000)?`<div class="ex-warn" style="margin-top:6px">Belum ada transaksi masuk. ${!CFG.rest?"<b>Sumber REST polling sedang mati</b> dan WebSocket Stockbit hanya mengirim frame biner yang tidak bisa dibaca — buka ⚙ Pengaturan lalu centang <b>Sumber REST polling</b>.":s.restErr?"REST: <b>"+E(s.restErr)+"</b>":"REST aktif tetapi belum ada baris; tunggu beberapa detik atau cek token/Endpoint REST di Pengaturan."}</div>`:"";
   const statHtml=rk?`<div class="ex-mut">${statCompact}${emptyWarn}${RT.connOpen?`<div style="margin-top:6px">${connFull}</div>`:""}</div>`:`<div class="ex-mut">${connFull}</div>`;
   const flowHint=rk?`<div class="rt-flow ex-mut"><b>Cara pakai:</b> ① <b>Radar</b> = saham yang banyak sinyalnya → ② <b>Combo</b> = apakah benar-benar sedang dibeli sekarang → ③ <b>Lot besar</b> = ada uang besar? Perlu lebih dalam (HAKA, bandar, asing, sektor, gain)? Pilih tampilan <b>Lengkap</b>.</div>`:"";
   el.innerHTML=`${flowHint}<div class="ex-card">${statHtml}
     ${s.symBad>s.symOk?`<div class="ex-warn" style="margin-top:6px">Filter symbols[] tampaknya diabaikan Stockbit (respons berisi saham lain), jadi pemantauan per ticker tidak efektif. Kosongkan Ticker otomatis/manual untuk memakai seluruh pasar, atau kirim contoh respons ke chat.</div>`:""}${s.restErr?`<div class="ex-warn" style="margin-top:6px">REST: ${E(s.restErr)}</div>`:""}${s.trades>=30&&!s.brk?`<div class="ex-warn" style="margin-top:6px">Running trade tidak membawa kode broker (0 dari ${s.trades} transaksi), jadi kolom Beli → Jual, tabel Bandar, dan Asing kosong. ${CFG.bday?(RT.bdErr?`Cadangan Broker Summary harian gagal: <b>${E(RT.bdErr)}</b> — cek Token dan Endpoint Broker Summary di Pengaturan. `:`Cadangan aktif: <b>Broker Summary harian Stockbit</b> dipakai untuk kolom Top 3 broker (bertanda "harian"), sinyal 🐋 dan 🌍 (${Array.from(RT.bday.values()).filter(e=>e.ok).length} saham terambil). `):"Cadangan Broker Summary harian dimatikan di pengaturan. "} Nama field baris REST: <b>${E(RT.restKeys.join(", ")||"-")}</b>. Kirim isi Diagnostik (📋 Salin diagnostik) ke chat bila field broker ada tetapi namanya belum dikenali.</div>`:""}${fltChip}${secNote}${tokWarn}${lagWarn}${covWarn}${feedWarn}${warn}</div>
-  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${aiHtml()}${rk?radarHtml+comboHtml+scHtml+lotHtml:comboHtml+scHtml+radarHtml}
+  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${aiHtml()}${healthHtml()}${eodHtml()}${rk?radarHtml+comboHtml+scHtml+lotHtml:comboHtml+scHtml+radarHtml}
   ${rk?"":`  ${gainCard}
   ${gsCard}
   ${ghCard}
@@ -1935,6 +1977,9 @@ function dyn(){
   <div class="ex-card"><h3>🔁 Order berulang — lot sama dari broker sama (${CFG.accWin} menit terakhir, ${RP.length} pola)</h3>
     ${stbl("rtrp",rpC,RP,"Belum ada pola berulang (min 6 kali, lot ≥ 50, nilai total ≥ 2× batas lot besar).",{max:40})}
     <div class="ex-mut" style="margin-top:6px;line-height:1.55">Lot yang persis sama dan berulang dari broker yang sama sering menandakan order besar yang dipecah (iceberg) atau algoritma. 🤖 Teratur = jarak antar transaksi hampir seragam (CV &lt; 0,6). Tanpa kode broker, pola dikelompokkan hanya per saham + sisi + lot, sehingga lebih mudah salah. Ini petunjuk, bukan bukti niat pelakunya.</div></div>
+  <div class="ex-card"><h3>🧩 Order besar dipecah — nomor order sama (${CFG.accWin} menit terakhir, ${SP.length} order)</h3>
+    ${stbl("rtsp",spC,SP,"Belum ada order besar yang dipecah (min 3 pecahan, nilai ≥ batas lot besar). Nomor order hanya terisi untuk sebagian transaksi.",{max:40})}
+    <div class="ex-mut" style="margin-top:6px;line-height:1.55">Beberapa transaksi dengan nomor order yang sama = satu order besar yang dieksekusi sedikit demi sedikit (ciri akumulasi/distribusi yang menyamar). ⏳ masih berjalan = ada pecahan baru dalam 90 detik terakhir. Berbeda dengan "Order berulang" yang menebak dari lot sama; ini memakai nomor order asli dari Stockbit.</div></div>
   <div class="ex-card"><h3>📊 Semua saham (${CFG.accWin} menit terakhir, ${M.length} saham) <button class="ex-btn" data-act="rtCopyMkt" style="float:right">📋 Salin CSV</button></h3>
     ${stbl("rtm",mC.concat(t3C,xC),M,"Belum ada transaksi.",{max:80,cls:a=>tcls(maxTier(a))})}<div class="ex-mut" style="margin-top:6px">Tanpa syarat sinyal, hanya filter pengaturan (min trx, harga, lot). Baris diwarnai bila lot terbesar saham itu tergolong besar. Umur = detik sejak transaksi terakhir; Trx/mnt = kecepatan tape. Bandingkan Net nilai & Net lot dengan Stockbit untuk jendela yang sama.</div></div>
   <div class="ex-card"><h3>🐋 Bandar akumulasi — broker net beli (${CFG.accWin} menit terakhir)</h3>${stbl("rtk",bC.concat(xC),B,bEmpty)}<div class="ex-mut" style="margin-top:6px">🐋 = broker menguasai ≥ 40% pembelian saham itu dan net belinya ≥ 2× batas. 🌍 = broker asing. Order beli yang dipecah menjadi banyak transaksi dihitung sebagai satu "beli besar".</div></div>
@@ -1952,7 +1997,7 @@ function dyn(){
   RT.mkt=M; RT.mktCols=mC.concat(t3C,xC);
 }
 /* ---------- riwayat sinyal & hit-rate ---------- */
-const TY={H:"🔥 HAKA",A:"🧲 Akumulasi",B:"🐋 Bandar",L:"🐘 Lot besar",M:"🚀 Momentum",C:"🎯 Konfluensi",G:"📈 Gain"};
+const TY={H:"🔥 HAKA",A:"🧲 Akumulasi",B:"🐋 Bandar",L:"🐘 Lot besar",M:"🚀 Momentum",C:"🎯 Konfluensi",G:"📈 Gain",I:"🤖 AI"};
 const sigs=()=>{ const l=LS("rt_sig",[]); return Array.isArray(l)?l:[]; };
 function rec(ty,tk,px,info,ex){
   const L=sigs(), z=zoneOf(tk), g={ty,tk,ts:Date.now(),px:px||RT.last[tk]||0,info,pr:presetName(),p5:null,p15:null,p30:null,m0:mkIdx(),mv:2,cs:csOf(tk)};
@@ -2470,46 +2515,69 @@ X.act("rtQsTest",async()=>{
 });
 X.act("rtTest",()=>{ askPerm(); audio(); fire("🔔 Tes alert Running Trade — notifikasi dan bunyi berfungsi"); });
 X.act("rtReset",()=>{
-  RT.mm={}; RT.trades=[]; RT.seen.clear(); RT.fp.clear(); RT.cum.clear(); RT.cumF.clear(); RT.cumFSince=0; RT.combo.clear(); RT.cmbPrev.clear(); RT.comboDay=""; RT.cumDay=""; SV("rt_cum",{day:"",rows:[]}); RT.bigQ=[]; RT.raw.clear(); RT.last={}; RT.lastSide={}; RT.flag={}; RT.gainSeed=""; RT.samples=[]; RT.restRaw=[]; RT.restKeys=[];
+  RT.cov={got:0,miss:0,prevMax:0,d:0}; RT.mm={}; RT.trades=[]; RT.seen.clear(); RT.fp.clear(); RT.cum.clear(); RT.cumF.clear(); RT.cumFSince=0; RT.combo.clear(); RT.cmbPrev.clear(); RT.comboDay=""; RT.cumDay=""; SV("rt_cum",{day:"",rows:[]}); RT.bigQ=[]; RT.raw.clear(); RT.last={}; RT.lastSide={}; RT.flag={}; RT.gainSeed=""; RT.samples=[]; RT.restRaw=[]; RT.restKeys=[];
   SV("rt_trd",{at:Date.now(),rows:[]}); RT.dirty=RT.saved=0; try{ if(IDB.ok) idbPut("trades",null); IDB.dirty=-1; }catch(e){}
   Object.assign(RT.st,{quote:0,dup:0,nw:0,nr:0,restored:0,frames:0,parsed:0,unparsed:0,trades:0,est:0,brk:0,rest:0,restErr:null,startAt:Date.now()}); dyn();
 });
 const copy=(t,msg)=>{ try{ navigator.clipboard.writeText(t).then(()=>X.toast(msg,"up")); }catch(e){ X.toast("Gagal menyalin","down"); } };
 X.act("rtClearSig",()=>{ SV("rt_sig",[]); dyn(); });
 X.act("rtCopySig",()=>copy(["waktu,jenis,preset,ticker,harga,p5,p15,p30,info,status_zona,sl,tp1,hasil_tp_sl"].concat(sigs().map(g=>[new Date(g.ts).toISOString(),g.ty,'"'+(g.pr||"")+'"',g.tk,g.px,g.p5,g.p15,g.p30,'"'+(g.info||"")+'"',g.zs||"",g.sl||"",g.tp1||"",g.o===undefined?"":String(g.o)].join(","))).join("\n"),"Riwayat sinyal disalin"));
-/* ---------- Analisa AI: kirim ringkasan tabel ke Anthropic API langsung dari browser (kunci hanya di localStorage browser ini) ---------- */
+/* ---------- Analisa AI: Claude / Gemini langsung dari browser, atau lewat Edge Function ai-proxy (kunci di server) ---------- */
+RT.cov=RT.cov||{got:0,miss:0,prevMax:0,d:0};
 if(["gemini-2.5-flash","gemini-2.0-flash","gemini-1.5-flash"].indexOf(LS("rt_ai_gmodel",""))>=0) SV("rt_ai_gmodel","gemini-3.5-flash-lite");   // model lama sudah tidak tersedia untuk pengguna baru
-RT.ai={busy:false,err:"",prov:LS("rt_ai_by","")||"",text:LS("rt_ai_text","")||"",ts:LS("rt_ai_ts",0)||0,scope:LS("rt_ai_scope","")||""};
-const AI_SYS="Kamu analis saham intraday/swing Bursa Efek Indonesia. Kamu menerima ringkasan tabel Running Trade (tape) dalam CSV: nilai dalam Rupiah, volume dalam lot (1 lot = 100 lembar). Jawab dalam Bahasa Indonesia, ringkas dan berbasis data yang diberikan saja; jangan mengarang angka yang tidak ada. Struktur jawaban: (1) Kesimpulan pasar 2-3 kalimat; (2) 3-5 saham paling menarik dengan alasan konkret (nilai/lot beli, rasio beli, HAKA, konfluensi, broker) beserta risiko/kelemahannya; (3) saham yang perlu dihindari atau berpotensi distribusi; (4) catatan kualitas data (mis. sampel sedikit). Sebutkan bila data tidak cukup. Ini analisa data, bukan nasihat investasi.";
+RT.ai={busy:false,err:"",prov:LS("rt_ai_by","")||"",text:LS("rt_ai_text","")||"",ts:LS("rt_ai_ts",0)||0,scope:LS("rt_ai_scope","")||"",picks:LS("rt_ai_picks",[])||[]};
+const AI_SYS="Kamu analis saham intraday/swing Bursa Efek Indonesia. Kamu menerima ringkasan tabel Running Trade (tape) dalam CSV: nilai dalam Rupiah, volume dalam lot (1 lot = 100 lembar). Jawab dalam Bahasa Indonesia, ringkas dan berbasis data yang diberikan saja; jangan mengarang angka yang tidak ada. Struktur jawaban: (1) Kesimpulan pasar 2-3 kalimat; (2) 3-5 saham paling menarik dengan alasan konkret (nilai/lot beli, rasio beli, HAKA, konfluensi, broker, order besar dipecah) beserta risiko/kelemahannya; (3) saham yang perlu dihindari atau berpotensi distribusi; (4) catatan kualitas data (mis. sampel sedikit, cakupan rendah). Sebutkan bila data tidak cukup. Ini analisa data, bukan nasihat investasi. Akhiri jawaban dengan SATU baris terakhir persis berformat `PILIHAN: KODE1, KODE2` (maks 5 kode saham 4 huruf yang ada di data dan layak dipantau; tulis `PILIHAN: -` bila tidak ada).";
+const AIF=[["rtai-key","rt_ai_key","t",""],["rtai-gkey","rt_ai_gkey","t",""],["rtai-model","rt_ai_model","t","claude-sonnet-5-5"],["rtai-gmodel","rt_ai_gmodel","t","gemini-3.5-flash-lite"],["rtai-prov","rt_ai_prov","t","anthropic"],["rtai-px","rt_ai_px","c",false],["rtai-auto","rt_ai_auto","c",false],["rtai-tg","rt_ai_tg","c",false],["rtai-min","rt_ai_min","n",30]];
+function aiSave(){ AIF.forEach(([id,k,ty,d])=>{ const e=document.getElementById(id); if(!e) return; if(ty==="c") SV(k,!!e.checked); else if(ty==="n") SV(k,Math.max(10,+e.value||d)); else SV(k,e.value.trim()||d); }); }
+document.addEventListener("change",e=>{ const t=e.target; if(t&&t.id&&String(t.id).indexOf("rtai-")===0) aiSave(); });
+const aiProxyUrl=()=>typeof SUPABASE_URL!=="undefined"&&SUPABASE_URL?String(SUPABASE_URL).replace(/\/rest\/v1\/?$/,"")+"/functions/v1/ai-proxy":"";
+function tkBrief(tk){            // ringkasan satu saham langsung dari tape (tidak bergantung pada tabel yang sedang tampil)
+  const from=Date.now()-CFG.accWin*60000; let bv=0,sv=0,nb=0,ns=0,mx=0,hi=0,lo=1e12,first=0,last=0; const bB=new Map(), sB=new Map();
+  for(const x of RT.trades){ if(x.tk!==tk||x.ts<from) continue; const v=x.px*x.lot*100; if(!first) first=x.px; last=x.px; if(x.px>hi) hi=x.px; if(x.px<lo) lo=x.px; if(x.lot>mx) mx=x.lot;
+    if(x.side==="B"){ bv+=v; nb++; if(x.buyer) bB.set(x.buyer,(bB.get(x.buyer)||0)+v); } else { sv+=v; ns++; if(x.seller) sB.set(x.seller,(sB.get(x.seller)||0)+v); } }
+  if(!nb&&!ns) return "";
+  const top=m=>[...m.entries()].sort((a,b)=>b[1]-a[1]).slice(0,3).map(e=>e[0]+" "+fv(e[1])).join(", ")||"-";
+  let z=""; try{ const q=zoneOf(tk); if(q&&q.p) z=" | zona entri "+q.p.lo+"-"+q.p.hi+", SL "+q.p.sl+", TP1 "+q.p.tp1+", R:R "+q.rr; }catch(e){}
+  return "## Ringkasan "+tk+" ("+CFG.accWin+" mnt): beli(HAKA) "+fv(bv)+" / "+nb+" trx, jual(HAKI) "+fv(sv)+" / "+ns+" trx, rasio beli "+Math.round(bv/(bv+sv||1)*100)+"%, harga "+first+" -> "+last+" (rentang "+lo+"-"+hi+"), lot terbesar "+mx+z+"\nTop broker beli: "+top(bB)+"\nTop broker jual: "+top(sB);
+}
 function aiSnapshot(focus){
   const ids=Object.keys(RT.tblData), out=[], maxRows=focus?400:18;
-  out.push("Waktu: "+new Date().toLocaleString("id-ID")+" | pasar "+(RT.st.open===false?"TUTUP":"buka")+" | transaksi di memori: "+RT.st.trades+" | jendela akumulasi "+CFG.accWin+" mnt | Min lot "+(CFG.minLot||0)+" | lot besar >= "+(CFG.bigLot||"-"));
+  const covP=RT.cov&&RT.cov.got>=300?Math.round(RT.cov.got/(RT.cov.got+RT.cov.miss)*100):null;
+  out.push("Waktu: "+new Date().toLocaleString("id-ID")+" | pasar "+(RT.st.open===false?"TUTUP":"buka")+" | transaksi di memori: "+RT.st.trades+(covP!=null?" | cakupan data ~"+covP+"%":"")+" | jendela akumulasi "+CFG.accWin+" mnt | Min lot "+(CFG.minLot||0)+" | lot besar >= "+(CFG.bigLot||"-"));
+  if(focus){ const b=tkBrief(focus); if(b) out.push("",b); }
   ids.forEach(id=>{
     let tl=tblLines(id); if(!tl) return;
     const head=tl[0]; let body=tl.slice(1);
-    if(focus) body=body.filter(r=>r.split(",")[0].replace(/"/g,"").toUpperCase().indexOf(focus)===0||r.toUpperCase().indexOf(focus)>=0);
+    if(focus) body=body.filter(r=>r.toUpperCase().indexOf(focus)>=0);
     if(!body.length) return;
     out.push("","## "+expName(id).replace(/<[^>]*>/g,""),head,...body.slice(0,maxRows));
   });
   return out.join("\n").slice(0,60000);
 }
-async function aiRun(){
+async function aiRun(arg){
   if(RT.ai.busy) return;
-  const gv=id=>{ const e=document.getElementById(id); return e?e.value.trim():null; };
-  [["rtai-key","rt_ai_key"],["rtai-gkey","rt_ai_gkey"]].forEach(([i,k])=>{ const v=gv(i); if(v!=null) SV(k,v); });
-  [["rtai-model","rt_ai_model","claude-sonnet-5-5"],["rtai-gmodel","rt_ai_gmodel","gemini-3.5-flash-lite"]].forEach(([i,k,d])=>{ const v=gv(i); if(v!=null) SV(k,v||d); });
-  const pe=document.getElementById("rtai-prov"); if(pe) SV("rt_ai_prov",pe.value);
-  const prov=LS("rt_ai_prov","")==="gemini"?"gemini":"anthropic", gem=prov==="gemini";
+  const auto=!!(arg&&arg.auto), forced=typeof arg==="string"?arg.toUpperCase():"";
+  if(!auto) aiSave();
+  const px=!!LS("rt_ai_px",false), pxUrl=aiProxyUrl(), prov=LS("rt_ai_prov","")==="gemini"?"gemini":"anthropic", gem=prov==="gemini";
   const key=(LS(gem?"rt_ai_gkey":"rt_ai_key","")||"").trim(), model=(LS(gem?"rt_ai_gmodel":"rt_ai_model","")||(gem?"gemini-3.5-flash-lite":"claude-sonnet-5-5")).trim();
-  if(!key){ X.toast("Isi API key "+(gem?"Gemini":"Anthropic")+" dulu (panel Alat)","down"); return; }
-  if(!Object.keys(RT.tblData).length){ X.toast("Belum ada tabel — tekan ▶ Mulai dulu","down"); return; }
-  const focus=RT.sel?String(RT.sel).toUpperCase():"";
-  const ask=focus?"Analisa saham "+focus+" dari data berikut (hanya baris yang memuat "+focus+"): apakah ada tanda akumulasi/distribusi, kekuatan beli, dan level risiko yang terlihat?\n\n":"Analisa kondisi tape berikut dan pilih saham yang paling layak dipantau.\n\n";
+  const say=m=>{ if(!auto) X.toast(m,"down"); };
+  if(px&&!pxUrl){ say("Mode server butuh Supabase yang terhubung"); return; }
+  if(!px&&!key){ say("Isi API key "+(gem?"Gemini":"Anthropic")+" dulu (panel Alat), atau centang \"Lewat server\""); return; }
+  if(!Object.keys(RT.tblData).length&&!forced){ say("Belum ada tabel — tekan ▶ Mulai dulu"); return; }
+  const focus=auto?"":(forced||(RT.sel?String(RT.sel).toUpperCase():""));
+  if(focus&&!tkBrief(focus)&&!forced&&!Object.keys(RT.tblData).length){ say("Belum ada transaksi untuk "+focus); return; }
+  const ask=focus?"Analisa saham "+focus+" dari data berikut: apakah ada tanda akumulasi/distribusi, kekuatan beli, order besar dipecah, dan level risiko yang terlihat?\n\n":"Analisa kondisi tape berikut dan pilih saham yang paling layak dipantau.\n\n";
   const prompt=ask+aiSnapshot(focus);
-  RT.ai.busy=true; RT.ai.err=""; RT.ai.scope=focus; dyn(); X.toast("🤖 Mengirim data ke "+(gem?"Gemini":"Claude")+"… tunggu beberapa detik","up"); setTimeout(()=>{ const c=document.getElementById("rtAiCard"); if(c) c.scrollIntoView({block:"center",behavior:"smooth"}); },80);
+  RT.ai.busy=true; RT.ai.err=""; RT.ai.scope=focus;
+  if(!auto){ dyn(); X.toast("🤖 Mengirim data ke "+(px?"server":(gem?"Gemini":"Claude"))+"… tunggu beberapa detik","up"); setTimeout(()=>{ const c=document.getElementById("rtAiCard"); if(c) c.scrollIntoView({block:"center",behavior:"smooth"}); },80); }
   try{
     let r,j,txt;
-    if(gem){
+    if(px){
+      r=await fetch(pxUrl,{method:"POST",headers:{...getSupaHeaders(),"content-type":"application/json"},body:JSON.stringify({provider:prov,model,system:AI_SYS,prompt})});
+      j=await r.json().catch(()=>({}));
+      if(!r.ok||j.error) throw new Error((j&&j.error)||("HTTP "+r.status+" — Edge Function ai-proxy sudah di-deploy?"));
+      txt=String(j.text||"").trim();
+    } else if(gem){
       r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":key},
         body:JSON.stringify({systemInstruction:{parts:[{text:AI_SYS}]},contents:[{role:"user",parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:2500,temperature:0.4}})});
       j=await r.json().catch(()=>({}));
@@ -2523,17 +2591,123 @@ async function aiRun(){
       if(!r.ok) throw new Error((j&&j.error&&j.error.message)||("HTTP "+r.status));
       txt=(j.content||[]).map(c=>c.text||"").join("\n").trim();
     }
-    RT.ai.text=txt||"(respons kosong)"; RT.ai.ts=Date.now(); RT.ai.prov=(gem?"Gemini ":"Claude ")+model;
-    SV("rt_ai_text",RT.ai.text); SV("rt_ai_ts",RT.ai.ts); SV("rt_ai_scope",focus); SV("rt_ai_by",RT.ai.prov);
+    txt=txt||"(respons kosong)";
+    // baris PILIHAN: dicatat ke riwayat sinyal (untuk hit-rate) lalu disembunyikan dari teks
+    let picks=[]; const pm=txt.match(/^\s*PILIHAN\s*:\s*(.+)$/mi);
+    if(pm){ picks=(pm[1].toUpperCase().match(/\b[A-Z]{4}\b/g)||[]).filter((t,i,a)=>a.indexOf(t)===i&&RT.last[t]>0).slice(0,5); txt=txt.replace(pm[0],"").trim(); }
+    RT.ai.text=txt; RT.ai.ts=Date.now(); RT.ai.picks=picks; RT.ai.prov=(px?"server · ":"")+(gem?"Gemini ":"Claude ")+model;
+    SV("rt_ai_text",txt); SV("rt_ai_ts",RT.ai.ts); SV("rt_ai_scope",focus); SV("rt_ai_by",RT.ai.prov); SV("rt_ai_picks",picks);
+    picks.forEach(tk=>{ if(!sigs().some(g=>g.ty==="I"&&g.tk===tk&&Date.now()-g.ts<1800000)) rec("I",tk,RT.last[tk],"AI "+(gem?"Gemini":"Claude")); });
+    if(LS("rt_ai_tg",false)&&typeof sendTelegramDirect==="function"){
+      try{ const hm=new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});
+        const body="<b>🤖 Analisa AI Running Trade</b> · "+hm+(focus?" · "+E(focus):" · seluruh pasar")+(picks.length?"\n<b>Pilihan:</b> "+picks.join(", "):"")+"\n\n"+E(txt).slice(0,3300)+"\n\n<i>Analisa data, bukan nasihat investasi.</i>";
+        const tr=await sendTelegramDirect(body); if(!auto) X.toast(tr&&tr.ok?"Hasil AI terkirim ke Telegram":"Telegram gagal: "+((tr&&tr.error)||"tidak diketahui"),tr&&tr.ok?"up":"down");
+      }catch(e){ if(!auto) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); }
+    }
   }catch(e){ RT.ai.err=String(e&&e.message||e); }
   RT.ai.busy=false; dyn();
 }
 function aiHtml(){
   const a=RT.ai; if(!a||(!a.busy&&!a.err&&!a.text)) return "";
-  const body=a.busy?'<div class="ex-mut">⏳ Menganalisa data tape…</div>':(a.err?'<div class="ex-warn">Gagal: '+E(a.err)+'<br>Cek penyedia, API key, dan nama model di panel Alat. Pesan "Failed to fetch" biasanya berarti jaringan atau ekstensi pemblokir memutus koneksi ke API.</div>':"")+(a.text?'<div style="white-space:pre-wrap;line-height:1.6;font-size:13px">'+E(a.text)+'</div><div class="ex-mut" style="margin-top:6px">'+(a.ts?new Date(a.ts).toLocaleTimeString("id-ID"):"")+(a.prov?" · "+E(a.prov):"")+(a.scope?" · fokus "+E(a.scope):" · seluruh pasar")+' · analisa data, bukan nasihat investasi</div>':"");
+  const chips=a.picks&&a.picks.length?'<div class="ex-chips" style="margin:6px 0">'+a.picks.map(t=>'<span class="ex-chip">'+tkc(t)+'</span>').join("")+'<span class="ex-mut" style="align-self:center">pilihan AI (dicatat ke Hit-rate sinyal)</span></div>':"";
+  const body=a.busy?'<div class="ex-mut">⏳ Menganalisa data tape…</div>':(a.err?'<div class="ex-warn">Gagal: '+E(a.err)+'<br>Cek penyedia, API key, dan nama model di panel Alat. Pesan "Failed to fetch" biasanya berarti jaringan atau ekstensi pemblokir memutus koneksi ke API.</div>':"")+(a.text?chips+'<div style="white-space:pre-wrap;line-height:1.6;font-size:13px">'+E(a.text)+'</div><div class="ex-mut" style="margin-top:6px">'+(a.ts?new Date(a.ts).toLocaleTimeString("id-ID"):"")+(a.prov?" · "+E(a.prov):"")+(a.scope?" · fokus "+E(a.scope):" · seluruh pasar")+' · analisa data, bukan nasihat investasi</div>':"");
   return '<div class="ex-card" id="rtAiCard"><h3>🤖 Analisa AI <button class="ex-btn" data-act="rtAiRun" style="float:right"'+(a.busy?" disabled":"")+'>🔄 Analisa ulang</button></h3>'+body+'</div>';
 }
 X.act("rtAiRun",()=>{ X.toast("🤖 Tombol Analisa AI ditekan…","up"); aiRun().catch(e=>{ console.error("[AI]",e); X.toast("Analisa AI error: "+(e&&e.message||e),"down"); }); });
+function aiTick(){              // analisa otomatis berkala: hanya hari bursa 09:05–15:50 WIB, saat merekam; tab Running Trade harus terbuka (tabel diambil dari tampilan)
+  if(!LS("rt_ai_auto",false)||RT.ai.busy||!RT.on||RT.st.open===false||RT.trades.length<50) return;
+  const w=new Date(Date.now()+7*3600000), dow=w.getUTCDay(), hm=w.getUTCHours()*60+w.getUTCMinutes();
+  if(dow===0||dow===6||hm<545||hm>=950) return;
+  const iv=Math.max(10,+LS("rt_ai_min",30)||30)*60000, ref=RT.aiAt||RT.st.startAt||Date.now();
+  if(Date.now()-ref>=iv){ RT.aiAt=Date.now(); aiRun({auto:true}).catch(()=>{}); }
+}
+setInterval(aiTick,60000);
+/* ---------- Evaluasi akhir hari: sinyal hari ini vs harga penutupan, dikirim ke Telegram ---------- */
+function eodBuild(){
+  const w=new Date(Date.now()+7*3600000), day=w.toISOString().slice(0,10), t0=Date.parse(day+"T00:00:00+07:00");
+  const seen=new Set(), L=sigs().filter(g=>g.ts>=t0).filter(g=>{ const k=g.ty+"|"+g.tk; if(seen.has(k)) return false; seen.add(k); return true; });   // satu sinyal per jenis × saham (yang pertama)
+  const mkNow=mkIdx(), rows=[]; let noClose=0;
+  L.forEach(g=>{
+    const c=RT.last[g.tk]; if(!(c>0)||!(g.px>0)){ noClose++; return; }
+    const ret=(c-g.px)/g.px*100, rel=(g.mv===2&&typeof g.m0==="number"&&typeof mkNow==="number")?ret-(mkNow-g.m0):null;
+    rows.push({ty:g.ty,tk:g.tk,ret,rel,px:g.px,c,o:g.o});
+  });
+  const st=a=>({n:a.length,win:a.length?a.filter(r=>r.ret>0).length/a.length*100:0,avg:a.length?a.reduce((t,r)=>t+r.ret,0)/a.length:0});
+  const by={}; rows.forEach(r=>{ (by[r.ty]=by[r.ty]||[]).push(r); });
+  return {day,rows,noClose,all:st(rows),by:Object.keys(by).map(k=>({ty:k,...st(by[k])})).sort((a,b)=>b.n-a.n),ai:rows.filter(r=>r.ty==="I"),
+    best:rows.slice().sort((a,b)=>b.ret-a.ret).slice(0,3),worst:rows.slice().sort((a,b)=>a.ret-b.ret).slice(0,3),
+    alpha:(()=>{ const a=rows.filter(r=>r.rel!=null); return a.length?a.reduce((t,r)=>t+r.rel,0)/a.length:null; })(),mkNow};
+}
+const pc=n=>(n>=0?"+":"")+n.toFixed(1)+"%";
+function eodText(R){
+  const nm=t=>(TY[t]||t);
+  let t="📊 <b>Evaluasi sinyal Running Trade — "+R.day+"</b>\n";
+  if(!R.rows.length) return t+"Tidak ada sinyal yang bisa dinilai hari ini"+(R.noClose?" ("+R.noClose+" sinyal tanpa harga penutup).":".");
+  t+="Dinilai "+R.rows.length+" sinyal (satu per jenis × saham) terhadap harga transaksi terakhir hari ini: menang <b>"+R.all.win.toFixed(0)+"%</b>, rata² <b>"+pc(R.all.avg)+"</b>"+(R.alpha!=null?", vs pasar "+pc(R.alpha):"")+".\n";
+  R.by.forEach(b=>{ t+="\n"+nm(b.ty)+": "+b.n+" sinyal · menang "+b.win.toFixed(0)+"% · rata² "+pc(b.avg); });
+  if(R.ai.length) t+="\n\n🤖 <b>Pilihan AI:</b> "+R.ai.map(r=>E(r.tk)+" "+pc(r.ret)).join(", ");
+  t+="\n\n🏆 Terbaik: "+R.best.map(r=>E(r.tk)+" ("+nm(r.ty)+") "+pc(r.ret)).join(", ");
+  t+="\n⚠️ Terburuk: "+R.worst.map(r=>E(r.tk)+" ("+nm(r.ty)+") "+pc(r.ret)).join(", ");
+  if(R.noClose) t+="\n<i>"+R.noClose+" sinyal dilewati (tanpa harga penutup).</i>";
+  return t+"\n\n<i>Penutupan = transaksi terakhir yang terekam hari ini; bukan nasihat investasi.</i>";
+}
+async function eodRun(send,manual){
+  const R=eodBuild(); RT.eod={ts:Date.now(),text:eodText(R),R}; dyn();
+  if(send&&typeof sendTelegramDirect==="function"){ try{ const r=await sendTelegramDirect(RT.eod.text); if(manual) X.toast(r&&r.ok?"Evaluasi terkirim ke Telegram":"Telegram gagal: "+((r&&r.error)||"tidak diketahui"),r&&r.ok?"up":"down"); }catch(e){ if(manual) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); } }
+}
+function eodTick(){              // sekali per hari bursa setelah 16:00 WIB (juga menyusul bila halaman baru dibuka sore hari)
+  if(!LS("rt_eod",true)) return;
+  const w=new Date(Date.now()+7*3600000), dow=w.getUTCDay(), hm=w.getUTCHours()*60+w.getUTCMinutes(), day=w.toISOString().slice(0,10);
+  if(dow===0||dow===6||hm<960||LS("rt_eod_day","")===day||RT.trades.length<30) return;
+  SV("rt_eod_day",day); eodRun(true,false).catch(()=>{});
+}
+setInterval(eodTick,60000);
+function eodHtml(){
+  const e=RT.eod; if(!e) return "";
+  return '<div class="ex-card"><h3>📊 Evaluasi sinyal hari ini <button class="ex-btn" data-act="rtEodX" style="float:right">✖ Tutup</button></h3><div style="white-space:pre-wrap;line-height:1.6;font-size:13px">'+e.text.replace(/<(\/?)(b|i)>/g,"§$1$2§").replace(/<[^>]*>/g,"").replace(/§(\/?)(b|i)§/g,"<$1$2>")+'</div><div class="ex-mut" style="margin-top:6px">'+new Date(e.ts).toLocaleTimeString("id-ID")+'</div></div>';
+}
+X.act("rtEod",()=>{ eodRun(false,true).catch(err=>X.toast("Evaluasi error: "+(err&&err.message||err),"down")); });
+X.act("rtEodSend",()=>{ eodRun(true,true).catch(err=>X.toast("Evaluasi error: "+(err&&err.message||err),"down")); });
+X.act("rtEodX",()=>{ RT.eod=null; dyn(); });
+document.addEventListener("change",e=>{ const t=e.target; if(!t||!t.id) return; if(t.id==="rtx-eod") SV("rt_eod",!!t.checked); if(t.id==="rtx-cross"){ CFG.dropCross=!!t.checked; SV("rt_cfg",CFG); } });
+/* ---------- Cek kesehatan data: diagnostik berbahasa biasa ---------- */
+function healthRun(){
+  const s=RT.st, it=[], add=(lv,t)=>it.push({lv,t}), now=Date.now();
+  add(RT.on?"ok":"bad",RT.on?"Perekaman aktif":"Perekaman berhenti — tekan ▶ Mulai");
+  add(s.open===false?"warn":"ok",s.open===false?"Pasar tutup (data terakhir "+(s.dataDate||"-")+")":"Pasar buka");
+  const tok=typeof state!=="undefined"&&state?state.stockbitToken:null;
+  if(!tok) add("bad","Token Stockbit belum ada — sinkronkan di Pengaturan");
+  else { try{ const pl=JSON.parse(atob(String(tok).replace(/^Bearer\s+/i,"").split(".")[1].replace(/-/g,"+").replace(/_/g,"/")));
+      if(pl.exp){ const m=Math.round((pl.exp*1000-now)/60000); add(m<=0?"bad":m<30?"warn":"ok",m<=0?"Token Stockbit sudah kedaluwarsa — sinkronkan ulang":"Token Stockbit berlaku ±"+(m>=60?Math.floor(m/60)+" jam "+(m%60)+" mnt":m+" mnt")); }
+      else add("ok","Token Stockbit ada"); }catch(e){ add("ok","Token Stockbit ada (format manual, masa berlaku tidak terbaca)"); } }
+  if(!CFG.rest) add("bad","Sumber REST polling mati — centang di ⚙ Pengaturan");
+  else if(s.restErr) add("bad","REST error: "+s.restErr);
+  else if(!s.restAt) add("warn","REST belum berhasil menarik data");
+  else { const a=Math.round((now-s.restAt)/1000); add(a>20?"warn":"ok","REST terakhir berhasil "+a+" dtk lalu ("+fpx(s.rest)+" baris total)"); }
+  let lt=0; for(const k in RT.lastTs) if(RT.lastTs[k]>lt) lt=RT.lastTs[k];
+  if(!s.trades) add(s.open===false?"warn":"bad","Belum ada transaksi di memori");
+  else { const a=lt?Math.round((now-lt)/1000):null; add(s.open!==false&&a!=null&&a>90?"warn":"ok",fpx(s.trades)+" transaksi di memori"+(a!=null?", terbaru "+a+" dtk lalu":"")); }
+  const C=RT.cov;
+  if(C&&C.got>=300){ const pc=C.got/(C.got+C.miss)*100; add(pc>=95?"ok":pc>=85?"warn":"bad","Cakupan data ±"+pc.toFixed(0)+"%"+(pc<95?" — perkecil Interval REST atau isi Min lot (jalur lot besar)":"")); }
+  else add("warn","Cakupan data belum bisa dihitung (tunggu ±1 menit saat pasar ramai)");
+  if(s.trades>200){ const bp=(s.brk||0)/s.trades*100; add(bp<5?"warn":"ok","Transaksi bertanda broker ±"+bp.toFixed(0)+"%"+(bp<5?" (wajar untuk transaksi kecil; broker lengkap hanya pada sebagian)":"")); }
+  const dp=(s.dup||0)/Math.max(1,s.trades+(s.dup||0))*100; if(s.dup>50) add(dp>40?"warn":"ok","Duplikat terbuang "+fpx(s.dup)+" ("+dp.toFixed(0)+"%)");
+  if(s.cross>0) add("ok","Transaksi silang broker diabaikan: "+fpx(s.cross)+" ("+fv(s.crossV||0)+")");
+  if(RT.gapFeedAt&&now-RT.gapFeedAt<60000) add("warn","Feed pasar sempat terpotong (terlalu ramai) dalam 1 menit terakhir");
+  if(CFG.ws&&s.frames>0&&!s.parsed&&s.rest>0) add("ok","WebSocket hanya mengirim frame biner (tidak terbaca) — wajar, REST yang dipakai");
+  add(cloudOk()?"ok":"warn",cloudOk()?"Supabase terhubung (riwayat & pemantau SL/TP aktif)":"Supabase tidak terhubung — riwayat tidak tersimpan di server");
+  const gem=LS("rt_ai_prov","")==="gemini", hasK=!!(LS(gem?"rt_ai_gkey":"rt_ai_key","")||"").trim()||LS("rt_ai_px",false);
+  add(hasK?"ok":"warn",hasK?"Analisa AI siap ("+(LS("rt_ai_px",false)?"lewat server":(gem?"Gemini":"Claude"))+")":"Analisa AI belum disiapkan (API key kosong)");
+  RT.health={ts:now,items:it}; dyn();
+}
+function healthHtml(){
+  const h=RT.health; if(!h) return "";
+  const bad=h.items.filter(x=>x.lv==="bad").length, warn=h.items.filter(x=>x.lv==="warn").length, ic={ok:"✅",warn:"⚠️",bad:"❌"};
+  return '<div class="ex-card"><h3>🩺 Kesehatan data — '+(bad?bad+" masalah":warn?warn+" perhatian":"semua baik")+' <button class="ex-btn" data-act="rtHealthX" style="float:right">✖ Tutup</button></h3>'
+    +h.items.map(x=>'<div style="margin:3px 0">'+ic[x.lv]+" "+E(x.t)+"</div>").join("")+'<div class="ex-mut" style="margin-top:6px">Diperiksa '+new Date(h.ts).toLocaleTimeString("id-ID")+'</div></div>';
+}
+X.act("rtHealth",()=>{ try{ healthRun(); }catch(e){ X.toast("Cek kesehatan error: "+(e&&e.message||e),"down"); } });
+X.act("rtHealthX",()=>{ RT.health=null; dyn(); });
 X.act("rtCopyDiag",()=>copy(JSON.stringify({stats:RT.st,cfg:{ws:CFG.ws,rest:CFG.rest,feed:CFG.feed,rejQuote:CFG.rejQuote,url:CFG.url},first:RT.first,restKeys:RT.restKeys,rest:RT.restRaw,unparsed:RT.samples},null,1),"Diagnostik disalin — tempel ke chat"));
 X.act("rtCopyMkt",()=>{       // CSV tabel Semua saham sesuai urutan sort yang sedang aktif
   const M=(RT.mkt||[]).slice(), c=RT.sort.rtm; if(c&&RT.mktCols[c.i]&&RT.mktCols[c.i].k){ const k=RT.mktCols[c.i].k; M.sort((a,b)=>{ const x=k(a),y=k(b); return (typeof x==="string"?x.localeCompare(y):x-y)*c.d; }); }
@@ -2637,6 +2811,7 @@ document.addEventListener("click",e=>{
   n=c("[data-rt-colall]"); if(n){ RT.hide[n.getAttribute("data-rt-colall")]=[]; SV("rt_cols",RT.hide); colPanel(); dyn(); return; }
   n=c("[data-rt-colcompact]"); if(n){ RT.hide.rtbs=["% Sell","Lot buy","Lot sell","Net lot","% Lot buy","Trx buy","Trx sell"]; SV("rt_cols",RT.hide); colPanel(); dyn(); return; }
   n=c("[data-rt-full]"); if(n){ scClose(); openFull(n.getAttribute("data-rt-full")); return; }
+  n=c("[data-rt-ai]"); if(n){ aiRun(n.getAttribute("data-rt-ai")).catch(e=>X.toast("Analisa AI error: "+(e&&e.message||e),"down")); return; }
   n=c("[data-rt-tk]"); if(n){ pickTk(n.getAttribute("data-rt-tk")); return; }
   n=c("[data-rt-fol]"); if(n){ followTk(n.getAttribute("data-rt-fol")); return; }
   n=c("[data-rt-unf]"); if(n){ const pr=n.getAttribute("data-rt-unf").split("|"), i=POS.findIndex(q=>q.tk===pr[0]&&String(q.ts)===pr[1]); if(i>=0){ posUnf(POS[i]); POS.splice(i,1); savePos(); dyn(); } return; }
@@ -2667,6 +2842,7 @@ document.addEventListener("change",e=>{
 loadTrades(); idbRestore();
 window.addEventListener("pagehide",saveTrades);
 setInterval(()=>{ saveTrades(); idbSave(); },15000);
+if(window.__RT_TEST) window.__RT_TEST.api={RT,CFG,ingest,eodBuild,eodText,splitRaw,aiSnapshot,healthRun,rec,sigs,trimSet};
 X.addTab("rt","⚡ Running Trade",view,dyn);
 setInterval(()=>{
   try{
