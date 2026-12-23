@@ -157,7 +157,7 @@ function ingest(o,src,ts0){
   if(!(px>0)||!(lot>0)) return false;
   // frame kuotasi/ringkasan (kode+harga+volume kumulatif tanpa id/waktu/sisi/broker) bukan transaksi: kalau dihitung, nilainya membengkak
   if(src==="ws"&&CFG.rejQuote&&!hasMark(o)){ RT.st.quote++; return false; }
-  const id=pick(o,["id","trade_id","trade_number","tn"]);
+  const idc=v=>v==null||v===""||String(v)==="0"?null:v, id=idc(pick(o,["trade_number","trade_id","tn"]))!=null?idc(pick(o,["trade_number","trade_id","tn"])):idc(o.id);   // id REST Stockbit selalu "0" -> jangan dipakai sebagai kunci dedup (semua transaksi satu saham akan dianggap sama)
   const buyer=brkOf(o,"B"), seller=brkOf(o,"S");
   const ts=ts0>0?ts0:Date.now();
   const oid=pick(o,["group_order_number","buy_order_number"]), bF=forOf(o,"B"), sF=forOf(o,"S");
@@ -284,7 +284,7 @@ async function fetchOne(u){
     if(!RT.restKeys.length) RT.restKeys=Object.keys(items[0]||{}).slice(0,40);
     if(RT.restRaw.length<3){ try{ RT.restRaw.push(JSON.stringify(items[0]).slice(0,700)); }catch(e){} }
     if(want&&!pg){ const hit=items.filter(o=>String(pick(o,TK)||"").toUpperCase()===want.toUpperCase()).length; if(hit*2>=items.length) RT.st.symOk++; else RT.st.symBad++; }
-    const fresh=items.filter(o=>{ const id=pick(o,["id","trade_id","trade_number","tn"]); const tk=String(pick(o,TK)||"").toUpperCase().trim(); return id==null||!RT.seen.has(tk+"#"+id); }).length;
+    const fresh=items.filter(o=>{ const ic=v=>v==null||v===""||String(v)==="0"?null:v, id=ic(pick(o,["trade_number","trade_id","tn"]))!=null?ic(pick(o,["trade_number","trade_id","tn"])):ic(o.id); const tk=String(pick(o,TK)||"").toUpperCase().trim(); return id==null||!RT.seen.has(tk+"#"+id); }).length;
     const tn=items.map(o=>toNum(o.trade_number)).filter(n=>n>0);
     if(fresh<items.length||!tn.length) break;        // sudah menyentuh data yang pernah diproses
     const nx=Math.min(...tn); if(nx===cursor) break; cursor=nx;
@@ -307,7 +307,7 @@ async function pollOnce(){
     const urls=tks.map(t=>CFG.url+sep+"symbols[]="+encodeURIComponent(t));
     if(CFG.feed||!urls.length) urls.unshift(CFG.url);   // feed seluruh pasar tiap tarikan: saham di luar giliran tidak tertinggal
     const bigMin=CFG.minLot>0?CFG.minLot:(CFG.bigLot>0?CFG.bigLot:0);   // jalur khusus lot besar: minta Stockbit menyaring di server (param minimum_lot) supaya transaksi besar tidak tenggelam di feed ramai
-    if(bigMin>0&&CFG.feed) urls.unshift(CFG.url+sep+"minimum_lot="+Math.round(bigMin));
+    if(bigMin>0) urls.unshift(CFG.url+sep+"minimum_lot="+Math.round(bigMin));
     const res=[]; for(let i=0;i<urls.length;i+=4){ const part=await Promise.all(urls.slice(i,i+4).map(u=>fetchOne(u))); part.forEach(p=>res.push(p)); }
     const flat=[]; res.forEach(r=>r.forEach(it=>flat.push(it)));
     flat.sort((a,b)=>a.ts-b.ts);                        // urut waktu lintas URL supaya tick-rule & dedup konsisten
@@ -987,7 +987,7 @@ function view(){
     <button class="ex-btn" data-act="rtAiRun" title="Kirim ringkasan tabel yang sedang tampil ke Claude untuk dianalisa">🤖 Analisa AI</button>
     <label class="rt-lk">🤖 Penyedia AI <select id="rtai-prov"><option value="anthropic"${(LS("rt_ai_prov","")||"anthropic")==="anthropic"?" selected":""}>Claude (Anthropic)</option><option value="gemini"${LS("rt_ai_prov","")==="gemini"?" selected":""}>Gemini (Google)</option></select></label>
     <label class="rt-lk">🔑 API key Gemini <input id="rtai-gkey" type="password" autocomplete="off" placeholder="AIza…" value="${E(LS("rt_ai_gkey","")||"")}" style="width:150px"></label>
-    <label class="rt-lk">Model Gemini <input id="rtai-gmodel" type="text" value="${E(LS("rt_ai_gmodel","")||"gemini-2.5-flash")}" style="width:140px"></label>
+    <label class="rt-lk">Model Gemini <input id="rtai-gmodel" type="text" value="${E(LS("rt_ai_gmodel","")||"gemini-3.5-flash-lite")}" style="width:140px"></label>
     <label class="rt-lk">🔑 API key Anthropic <input id="rtai-key" type="password" autocomplete="off" placeholder="sk-ant-…" value="${E(LS("rt_ai_key","")||"")}" style="width:150px"></label>
     <label class="rt-lk">Model <input id="rtai-model" type="text" value="${E(LS("rt_ai_model","")||"claude-sonnet-5-5")}" style="width:140px"></label>
     <button class="ex-btn" data-act="rtDigestNow" title="Kirim ringkasan sekarang ke Telegram (perlu Bot Token & Chat ID di Pengaturan)">📨 Kirim digest sekarang</button>
@@ -2478,6 +2478,7 @@ const copy=(t,msg)=>{ try{ navigator.clipboard.writeText(t).then(()=>X.toast(msg
 X.act("rtClearSig",()=>{ SV("rt_sig",[]); dyn(); });
 X.act("rtCopySig",()=>copy(["waktu,jenis,preset,ticker,harga,p5,p15,p30,info,status_zona,sl,tp1,hasil_tp_sl"].concat(sigs().map(g=>[new Date(g.ts).toISOString(),g.ty,'"'+(g.pr||"")+'"',g.tk,g.px,g.p5,g.p15,g.p30,'"'+(g.info||"")+'"',g.zs||"",g.sl||"",g.tp1||"",g.o===undefined?"":String(g.o)].join(","))).join("\n"),"Riwayat sinyal disalin"));
 /* ---------- Analisa AI: kirim ringkasan tabel ke Anthropic API langsung dari browser (kunci hanya di localStorage browser ini) ---------- */
+if(["gemini-2.5-flash","gemini-2.0-flash","gemini-1.5-flash"].indexOf(LS("rt_ai_gmodel",""))>=0) SV("rt_ai_gmodel","gemini-3.5-flash-lite");   // model lama sudah tidak tersedia untuk pengguna baru
 RT.ai={busy:false,err:"",prov:LS("rt_ai_by","")||"",text:LS("rt_ai_text","")||"",ts:LS("rt_ai_ts",0)||0,scope:LS("rt_ai_scope","")||""};
 const AI_SYS="Kamu analis saham intraday/swing Bursa Efek Indonesia. Kamu menerima ringkasan tabel Running Trade (tape) dalam CSV: nilai dalam Rupiah, volume dalam lot (1 lot = 100 lembar). Jawab dalam Bahasa Indonesia, ringkas dan berbasis data yang diberikan saja; jangan mengarang angka yang tidak ada. Struktur jawaban: (1) Kesimpulan pasar 2-3 kalimat; (2) 3-5 saham paling menarik dengan alasan konkret (nilai/lot beli, rasio beli, HAKA, konfluensi, broker) beserta risiko/kelemahannya; (3) saham yang perlu dihindari atau berpotensi distribusi; (4) catatan kualitas data (mis. sampel sedikit). Sebutkan bila data tidak cukup. Ini analisa data, bukan nasihat investasi.";
 function aiSnapshot(focus){
@@ -2496,10 +2497,10 @@ async function aiRun(){
   if(RT.ai.busy) return;
   const gv=id=>{ const e=document.getElementById(id); return e?e.value.trim():null; };
   [["rtai-key","rt_ai_key"],["rtai-gkey","rt_ai_gkey"]].forEach(([i,k])=>{ const v=gv(i); if(v!=null) SV(k,v); });
-  [["rtai-model","rt_ai_model","claude-sonnet-5-5"],["rtai-gmodel","rt_ai_gmodel","gemini-2.5-flash"]].forEach(([i,k,d])=>{ const v=gv(i); if(v!=null) SV(k,v||d); });
+  [["rtai-model","rt_ai_model","claude-sonnet-5-5"],["rtai-gmodel","rt_ai_gmodel","gemini-3.5-flash-lite"]].forEach(([i,k,d])=>{ const v=gv(i); if(v!=null) SV(k,v||d); });
   const pe=document.getElementById("rtai-prov"); if(pe) SV("rt_ai_prov",pe.value);
   const prov=LS("rt_ai_prov","")==="gemini"?"gemini":"anthropic", gem=prov==="gemini";
-  const key=(LS(gem?"rt_ai_gkey":"rt_ai_key","")||"").trim(), model=(LS(gem?"rt_ai_gmodel":"rt_ai_model","")||(gem?"gemini-2.5-flash":"claude-sonnet-5-5")).trim();
+  const key=(LS(gem?"rt_ai_gkey":"rt_ai_key","")||"").trim(), model=(LS(gem?"rt_ai_gmodel":"rt_ai_model","")||(gem?"gemini-3.5-flash-lite":"claude-sonnet-5-5")).trim();
   if(!key){ X.toast("Isi API key "+(gem?"Gemini":"Anthropic")+" dulu (panel Alat)","down"); return; }
   if(!Object.keys(RT.tblData).length){ X.toast("Belum ada tabel — tekan ▶ Mulai dulu","down"); return; }
   const focus=RT.sel?String(RT.sel).toUpperCase():"";
