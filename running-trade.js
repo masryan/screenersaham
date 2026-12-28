@@ -28,6 +28,11 @@
 //  Akumulasi  : net beli >= batas, rasio beli >= batas, >= 3 beli besar, harga tidak jatuh.
 (function(){
 "use strict";
+let RPL=null;                                   // mode replay: {v0 jam virtual awal, r0 jam nyata awal, sp kecepatan}; null = live
+const RDate=(typeof window!=="undefined"&&window.Date)||globalThis.Date;
+const Date=function(...a){ return a.length?new RDate(...a):new RDate(Date.now()); };
+Date.prototype=RDate.prototype; Date.parse=RDate.parse; Date.UTC=RDate.UTC;
+Date.now=()=>RPL?RPL.v0+(RDate.now()-RPL.r0)*RPL.sp:RDate.now();
 const X=window.ExtrasAPI;
 if(!X){ console.warn("[running-trade] ExtrasAPI tidak ditemukan — muat extras.js lebih dulu."); return; }
 if(!window.RTCore){        // cadangan: bila index.html belum memuat rt-core.js, muat sendiri lalu jalankan ulang file ini
@@ -40,7 +45,7 @@ const C=window.RTCore;
 const {E,LS,SV}=X;
 const DEF_URL="https://exodus.stockbit.com/order-trade/running-trade?sort=DESC&limit=80&order_by=RUNNING_TRADE_ORDER_BY_TIME";
 const CFG=Object.assign({ws:true,rest:true,url:DEF_URL,pollSec:3,tickers:"",hakaWin:5,accWin:15,
-  hakaMinJt:300,hakaRatio:65,bigJt:50,accMinJt:200,accRatio:55,brkMinJt:100,minTrades:10,onlyOwn:false,onlyBull:false,tg:false,tick:true,auto:true,perPoll:5,adapt:true,refAdvM:20,bn:false,snd:false,feed:true,dropCross:true,minLot:0,bigLot:0,hakaMinLot:0,accMinLot:0,brkMinLot:0,pxMin:0,pxMax:0,rejQuote:true,bigAlert:true,momAlert:true,confMin:3,confAlert:true,hoverPause:true,cost:0.4,digest:false,digestMin:30,digestN:5,digestClose:true,bday:true,cloud:false,cloudMin:10,comboMin:5,comboLive:90,comboFreq:12,cmbAlert:false,cmbAlertN:15,cmbAlertJumbo:true,cmbAlertCd:30},LS("rt_cfg",{}));
+  hakaMinJt:300,hakaRatio:65,bigJt:50,accMinJt:200,accRatio:55,brkMinJt:100,minTrades:10,onlyOwn:false,onlyBull:false,tg:false,tick:true,auto:true,perPoll:5,adapt:true,refAdvM:20,bn:false,snd:false,feed:true,dropCross:true,polaAlert:true,rgMode:"tandai",rgThr:1,minLot:0,bigLot:0,hakaMinLot:0,accMinLot:0,brkMinLot:0,pxMin:0,pxMax:0,rejQuote:true,bigAlert:true,momAlert:true,confMin:3,confAlert:true,hoverPause:true,cost:0.4,digest:false,digestMin:30,digestN:5,digestClose:true,bday:true,cloud:false,cloudMin:10,comboMin:5,comboLive:90,comboFreq:12,cmbAlert:false,cmbAlertN:15,cmbAlertJumbo:true,cmbAlertCd:30},LS("rt_cfg",{}));
 // URL lama tersimpan di localStorage memakai order_by salah (RUN_TRADE_...): perbaiki otomatis. trade_number dibuang karena itu kursor tetap (data basi).
 CFG.url=String(CFG.url||DEF_URL).replace("RUN_TRADE_ORDER_BY_TIME","RUNNING_TRADE_ORDER_BY_TIME").replace(/([?&])trade_number=\d*&?/,"$1").replace(/[?&]$/,"");
 { const D={zoneOnly:false,rrMin:1.5,confScr:true,tgPlan:false,tgPlanScore:75,favBrk:"",favAlert:false,modal:0,riskPct:1,minRate:0,persMin:0,confSec:true,liqPos:25,freshHour:18,gainMin:2,gainAlert:true,gainBase:"close",gainFlow:"all",qscan:false,gainRec:true,exitAlert:true,exitDrop:2,gAlHaka:0,gAlHigh:0,autoGh:true,scSlot:5,scBuy:55,scMin:3,scTrx:3,scMax:30}; for(const k in D) if(CFG[k]===undefined) CFG[k]=D[k]; }
@@ -51,6 +56,8 @@ const RT={on:false,lastTs:{},first:[],diagOpen:false,view:LS("rt_view","ringkas"
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const pick=(o,ks)=>{ for(const k of ks){ if(o[k]!=null&&o[k]!=="") return o[k]; } return null; };
 function trimSet(S,max,drop){ if(S.size<=max) return; let n=0; for(const k of S.keys()){ S.delete(k); if(++n>=drop) break; } }   // Set/Map menyimpan urutan masuk: yang dibuang selalu yang tertua
+const btOf=v=>{ if(v==null||v==="") return null; const u=String(v).toUpperCase(); const B=RT.st.btypes||(RT.st.btypes={}); B[u]=(B[u]||0)+1;
+  if(/UNSPEC/.test(u)) return null; if(/FOREIGN|ASING|(^|_)F($|_)/.test(u)) return "F"; if(/GOV|BUMN|STATE|PEMERINTAH/.test(u)) return "G"; if(/LOCAL|DOMESTIC|LOKAL|(^|_)L($|_)/.test(u)) return "L"; return "?"; };   // jenis broker dari Stockbit; nama enum asli dihitung di RT.st.btypes
 const toNum=v=>v==null?NaN:+String(v).replace(/,/g,"");
 const fv=n=>{ const a=Math.abs(n),s=n<0?"-":""; return s+(a>=1e9?(a/1e9).toFixed(2)+" M":a>=1e6?(a/1e6).toFixed(0)+" jt":Math.round(a/1e3)+" rb"); };
 const fpx=n=>new Intl.NumberFormat("id-ID").format(n);
@@ -181,7 +188,7 @@ function ingest(o,src,ts0){
   if(!side) return false;
   // transaksi silang: broker pembeli = broker penjual -> bukan tekanan beli/jual sungguhan (harga tetap tercatat di atas, tapi tidak masuk HAKA/HAKI/akumulasi)
   if(CFG.dropCross!==false&&buyer&&seller&&buyer===seller){ RT.st.cross=(RT.st.cross||0)+1; RT.st.crossV=(RT.st.crossV||0)+px*lot*100; return true; }
-  const t={tk,px,lot,side,est,k:key||null,buyer,seller,ts,oid:(()=>{ const v=(side==="B"?oidB:oidS)||oidG; return v!=null?String(v):null; })(),bF,sF,src:src==="ws"?"w":"r"};
+  const t={tk,px,lot,side,est,k:key||null,buyer,seller,ts,bt:btOf(o.buyer_type),sp:btOf(o.seller_type),oid:(()=>{ const v=(side==="B"?oidB:oidS)||oidG; return v!=null?String(v):null; })(),bF,sF,src:src==="ws"?"w":"r"};
   RT.trades.push(t); cumAdd(t); comboAdd(t);
   RT.dirty++; RT.st.trades++; if(buyer||seller) RT.st.brk++; if(est) RT.st.est++; if(t.src==="w") RT.st.nw++; else RT.st.nr++;
   if(RT.trades.length>150000) RT.trades.splice(0,25000);
@@ -197,18 +204,18 @@ function walk(x,d,f){
 }
 /* ---------- simpan/pulihkan transaksi (tahan refresh halaman) ---------- */
 const KEEP=65*60000;     // sedikit di atas jendela terpanjang (60 menit)
-const packT=x=>[x.tk,x.px,x.lot,x.side==="B"?1:0,x.est?1:0,x.ts,x.buyer||"",x.seller||"",x.oid||"",(x.bF?1:0)+(x.sF?2:0),x.k||"",x.src==="w"?1:0];
-const unpackT=a=>({tk:a[0],px:a[1],lot:a[2],side:a[3]?"B":"S",est:!!a[4],ts:a[5],buyer:a[6]||null,seller:a[7]||null,oid:a[8]&&a[8]!=="0"?a[8]:null,bF:!!(a[9]&1),sF:!!(a[9]&2),k:a[10]||null,src:a[11]?"w":"r"});
+const packT=x=>[x.tk,x.px,x.lot,x.side==="B"?1:0,x.est?1:0,x.ts,x.buyer||"",x.seller||"",x.oid||"",(x.bF?1:0)+(x.sF?2:0),x.k||"",x.src==="w"?1:0,x.bt||"",x.sp||""];
+const unpackT=a=>({tk:a[0],px:a[1],lot:a[2],side:a[3]?"B":"S",est:!!a[4],ts:a[5],buyer:a[6]||null,seller:a[7]||null,oid:a[8]&&a[8]!=="0"?a[8]:null,bF:!!(a[9]&1),sF:!!(a[9]&2),k:a[10]||null,src:a[11]?"w":"r",bt:a[12]||null,sp:a[13]||null});
 /* ---------- IndexedDB: cadangan buffer transaksi besar (localStorage hanya muat ±8.000 transaksi) ---------- */
 const IDB={db:null,ok:typeof indexedDB!=="undefined",at:0,busy:false,dirty:-1,fail:0};
 const idbDb=()=>IDB.db?Promise.resolve(IDB.db):new Promise((res,rej)=>{ try{ const r=indexedDB.open("rt_store",1); r.onupgradeneeded=()=>{ r.result.createObjectStore("kv"); }; r.onsuccess=()=>{ IDB.db=r.result; res(IDB.db); }; r.onerror=()=>rej(r.error); }catch(e){ rej(e); } });
 const idbPut=(k,v)=>idbDb().then(db=>new Promise((res,rej)=>{ const tx=db.transaction("kv","readwrite"); tx.objectStore("kv").put(v,k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); tx.onabort=()=>rej(tx.error); }));
 const idbGet=k=>idbDb().then(db=>new Promise((res,rej)=>{ const q=db.transaction("kv").objectStore("kv").get(k); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }));
 function idbSave(){          // simpan transaksi hari ini (maks. 150 rb) tiap ≥ 30 dtk bila ada perubahan
-  const now=Date.now(); if(!IDB.ok||IDB.busy||!RT.cumDay||RT.dirty===IDB.dirty||now-IDB.at<30000) return;
+  const now=Date.now(); if(RPL||!IDB.ok||IDB.busy||!RT.cumDay||RT.dirty===IDB.dirty||now-IDB.at<30000) return;
   IDB.busy=true; IDB.at=now; const d=RT.dirty, rows=[];
   for(let i=RT.trades.length-1;i>=0&&rows.length<150000;i--){ const x=RT.trades[i]; if(dayOf(x.ts)!==RT.cumDay) break; rows.push(packT(x)); }
-  idbPut("trades",{v:1,at:now,day:RT.cumDay,rows:rows.reverse()}).then(()=>{ IDB.dirty=d; IDB.fail=0; }).catch(()=>{ if(++IDB.fail>=3) IDB.ok=false; }).then(()=>{ IDB.busy=false; });
+  idbPut("trades",{v:1,at:now,day:RT.cumDay,rows:rows.reverse()}).then(()=>{ IDB.dirty=d; IDB.fail=0; }).catch(()=>{ if(++IDB.fail>=3) IDB.ok=false; }).then(()=>{ IDB.busy=false; archSave().catch(()=>{}); });
 }
 function idbRestore(){       // tambahkan transaksi hari ini yang lebih lama dari buffer localStorage, lalu susun ulang akumulasi tersaring
   if(!IDB.ok) return;
@@ -222,7 +229,7 @@ function idbRestore(){       // tambahkan transaksi hari ini yang lebih lama dar
   }).catch(()=>{ IDB.ok=false; });
 }
 function saveTrades(){
-  if(RT.dirty===RT.saved) return;
+  if(RPL||RT.dirty===RT.saved) return;
   const from=Date.now()-KEEP, rows=[];
   for(let i=RT.trades.length-1;i>=0&&rows.length<8000;i--){ const x=RT.trades[i]; if(x.ts>=from) rows.push(packT(x)); }
   try{ SV("rt_trd",{at:Date.now(),rows:rows.reverse()}); SV("rt_cum",{day:RT.cumDay,rows:Array.from(RT.cum.values()).map(a=>[a.tk,Math.round(a.bv),Math.round(a.sv),a.bl,a.sl,a.nb,a.ns,a.p0,topN(a.bb,8),topN(a.bs,8),a.t0||0,a.t1||0,a.hi||0,a.lo||0,a.lb&&!a.lg?C.lbPack(a.lb):null])}); RT.saved=RT.dirty; }catch(e){}
@@ -595,16 +602,17 @@ async function bdTick(){
 }
 const secOf=tk=>{ let v=RT.secMap.get(tk); if(v!==undefined) return v; const r=X.stk(tk); if(r&&r.sektor){ RT.secMap.set(tk,r.sektor); return r.sektor; } return "(Tanpa sektor)"; };   // hanya di-cache bila data sektor ada
 /* ---------- cache hasil daftar berat (dyn, alert, dan konfluensi memakai hasil yang sama dalam 0,7 detik) ---------- */
+function winEach(from,f){ const T=RT.trades; for(let i=T.length-1;i>=0;i--){ const x=T[i]; if(x.ts<from-300000) break; if(x.ts>=from) f(x); } }   // tidak memindai seluruh riwayat sehari tiap render
 const memo=(k,f)=>{ const e=RT.mm[k], n=Date.now(); if(e&&n-e.t<700&&e.d===RT.dirty) return e.v; const v=f(); RT.mm[k]={t:n,d:RT.dirty,v}; return v; };   // batal otomatis bila ada transaksi baru
 // order berulang: lot sama (>= 50) dari broker yang sama berulang >= 6 kali dengan nilai total >= 2x batas lot besar (indikasi iceberg/algo/order dipecah)
 function repeatRaw(){
   const now=Date.now(), from=now-CFG.accWin*60000, m=new Map(), ml=Math.max(50,CFG.minLot||0), own=X.ownTickers(), out=[];
-  for(const x of RT.trades){
-    if(x.ts<from||x.lot<ml) continue;
+  winEach(from,x=>{
+    if(x.lot<ml) return;
     const br=x.side==="B"?x.buyer:x.seller, k=x.tk+"|"+x.side+"|"+x.lot+"|"+(br||""); let a=m.get(k);
     if(!a){ a={tk:x.tk,side:x.side,lot:x.lot,br:br||"",n:0,v:0,t:[],lo:x.px,hi:x.px}; m.set(k,a); }
     a.n++; a.v+=x.px*x.lot*100; a.t.push(x.ts); if(x.px<a.lo) a.lo=x.px; if(x.px>a.hi) a.hi=x.px;
-  }
+  });
   m.forEach(a=>{
     if(a.n<6||a.v<thr(a.tk,CFG.bigJt)*2||!okTk(a.tk,1e9,own)) return;
     const t=a.t.slice().sort((p,q)=>p-q), iv=[]; for(let i=1;i<t.length;i++) iv.push((t[i]-t[i-1])/1000);
@@ -613,16 +621,36 @@ function repeatRaw(){
   });
   return out.sort((p,q)=>q.v-p.v).slice(0,40);
 }
+// komposisi akumulasi per kelompok lot: dari rincian lb (tangga lot) akumulasi harian MENTAH -> tidak terpengaruh Min lot, dan kelompok lot bisa dibandingkan satu sama lain
+const GR=[[1,10,"1–9"],[10,50,"10–49"],[50,200,"50–199"],[200,1000,"200–999"],[1000,Infinity,"≥1.000"]], GCOL=["#94a3b8","#60a5fa","#34d399","#f59e0b","#ef4444"];
+const grOf=lot=>lot<10?0:lot<50?1:lot<200?2:lot<1000?3:4;
+function compRaw(){
+  const out=[], own=X.ownTickers(), LAD=C.LADDER, wm=new Map();
+  winEach(Date.now()-15*60000,x=>{ if(x.lot>=50&&x.lot<200) return; let w=wm.get(x.tk); if(!w){ w={bb:0,bs:0,nb:0}; wm.set(x.tk,w); } if(x.lot<50) return; const v=x.px*x.lot*100; if(x.side==="B") w.bb+=v; else w.bs+=v; w.nb++; });   // lot besar (>=200) dalam 15 menit terakhir
+  RT.cum.forEach(a=>{
+    if(!a.lb||a.lg||a.nb+a.ns<20||!okTk(a.tk,1e9,own)) return;
+    const g=GR.map(()=>({bv:0,sv:0,n:0}));
+    for(let i=0;i<LAD.length;i++){ const o=i*6, k=grOf(LAD[i]); g[k].bv+=a.lb[o]; g[k].sv+=a.lb[o+1]; g[k].n+=a.lb[o+4]+a.lb[o+5]; }
+    const tb=g.reduce((t,x)=>t+x.bv,0), ts=g.reduce((t,x)=>t+x.sv,0), tot=tb+ts; if(!(tot>0)) return;
+    const part=(i0,i1)=>{ let b=0,v=0; for(let i=i0;i<=i1;i++){ b+=g[i].bv; v+=g[i].bv+g[i].sv; } return {v,p:v>0?b/v*100:null}; };
+    const sm=part(0,1), bg=part(3,4), diff=sm.p!=null&&bg.p!=null?bg.p-sm.p:null;
+    let pola=""; if(bg.p!=null&&sm.p!=null&&bg.v>=tot*0.1){ if(bg.p>=60&&sm.p<=45) pola="A"; else if(bg.p<=40&&sm.p>=55) pola="D"; else if(bg.p>=60&&sm.p>=60) pola="B"; }
+    const w=wm.get(a.tk), wV=w?w.bb+w.bs:0, wBig=w&&wV>0?w.bb/wV*100:null, wN=w?w.nb:0;
+    const trend=wBig!=null&&wN>=3&&bg.p!=null?(wBig-bg.p>=10?"U":wBig-bg.p<=-10?"D":"F"):"";
+    out.push({tk:a.tk,tot,tb,ts,bp:tb/tot*100,g,smP:sm.p,bgP:bg.p,diff,pola,wBig,wBigV:wV,wBigN:wN,trend});
+  });
+  return out.sort((p,q)=>q.tot-p.tot).slice(0,80);
+}
 // order besar dipecah: transaksi dengan nomor order sama (buy_order_number / sell_order_number / group_order_number) satu saham & satu sisi
 function splitRaw(){
   const now=Date.now(), from=now-CFG.accWin*60000, m=new Map(), own=X.ownTickers(), out=[];
-  for(const x of RT.trades){
-    if(!x.oid||x.ts<from) continue;
+  winEach(from,x=>{
+    if(!x.oid) return;
     const k=x.tk+"|"+x.side+"|"+x.oid; let a=m.get(k);
     if(!a){ a={tk:x.tk,side:x.side,n:0,tl:0,v:0,t0:x.ts,t1:x.ts,lo:x.px,hi:x.px,mx:0,br:""}; m.set(k,a); }
     a.n++; a.tl+=x.lot; a.v+=x.px*x.lot*100; if(x.ts<a.t0) a.t0=x.ts; if(x.ts>a.t1) a.t1=x.ts; if(x.px<a.lo) a.lo=x.px; if(x.px>a.hi) a.hi=x.px; if(x.lot>a.mx) a.mx=x.lot;
     const br=x.side==="B"?x.buyer:x.seller; if(br) a.br=br;
-  }
+  });
   m.forEach(a=>{
     if(a.n<3||a.v<thr(a.tk,CFG.bigJt)||!okTk(a.tk,1e9,own)) return;
     const age=Math.round((now-a.t1)/1000);
@@ -843,7 +871,7 @@ function calRun(){
     <div class="ex-wrap"><table class="ex-tbl"><thead><tr><th>Metrik</th><th>Stockbit</th><th>Aplikasi</th><th>Selisih (aplikasi vs Stockbit)</th></tr></thead><tbody>${rows}</tbody></table></div>${verdict}
     ${why.length?`<div style="margin-top:6px;line-height:1.55"><b>Kemungkinan penyebab selisih</b><br>${why.map(w=>"▸ "+w).join("<br>")}</div>`:(okTot?"":`<div class="ex-mut">Tidak ada penyebab teknis yang terdeteksi; selisih kecil bisa berasal dari beda waktu pengambilan data.</div>`)}`;
 }
-const TBL_NAMES={rtg:"📈 Gain harian",rtgh:"📆 Riwayat gainer",rtgs:"🏭 Gainer per sektor",rtsk:"🏭 Sektor",rtrp:"🔁 Order berulang",rtsp:"🧩 Order besar dipecah",rths:"📈 Hit-rate sinyal",rtbs:"⚖️ Buy vs Sell",rtm:"📊 Semua saham",rtb:"🐘 Lot besar",rtscn:"🔍 TradeBook Scanner",rtcf:"🎯 Konfluensi",rth:"🔥 HAKA",rta:"🧲 Terakumulasi",rtk:"🐋 Bandar",rtf:"🌍 Asing",rtt:"Transaksi terbaru"};
+const TBL_NAMES={rtg:"📈 Gain harian",rtgh:"📆 Riwayat gainer",rtgs:"🏭 Gainer per sektor",rtsk:"🏭 Sektor",rtrp:"🔁 Order berulang",rtsp:"🧩 Order besar dipecah",rtkg:"🧮 Komposisi akumulasi per kelompok lot",rtbt:"🌐 Jenis broker",rtbh:"🔁 Broker konsisten lintas hari",rtjr:"📓 Jurnal posisi",rths:"📈 Hit-rate sinyal",rtbs:"⚖️ Buy vs Sell",rtm:"📊 Semua saham",rtb:"🐘 Lot besar",rtscn:"🔍 TradeBook Scanner",rtcf:"🎯 Konfluensi",rth:"🔥 HAKA",rta:"🧲 Terakumulasi",rtk:"🐋 Bandar",rtf:"🌍 Asing",rtt:"Transaksi terbaru"};
 function colPanel(){
   const el=document.getElementById("rtColCard"); if(!el) return; const ids=Object.keys(TBL_NAMES).filter(i=>RT.colReg[i]);
   el.innerHTML=`<h3>🧩 Atur kolom tampil</h3><div class="ex-mut">Centang kolom yang ingin ditampilkan (kolom pertama selalu tampil). Pengaturan tersimpan. Kolom tambahan v3.12 (Ukuran posisi, Likuiditas, Konfirmasi jendela, Bertahan, Arah sektor, Broker favorit) tersembunyi sampai Anda mencentangnya; Ukuran posisi dan Broker favorit muncul otomatis begitu Modal / broker favorit diisi.</div>`+(ids.length?ids.map(id=>{ const hd=hidOf(id);
@@ -1017,6 +1045,10 @@ function view(){
     <button class="ex-btn" data-act="rtEodSend" title="Hitung lalu kirim ke Telegram">📨 Kirim evaluasi</button>
     <label class="rt-lk" title="Kirim evaluasi sinyal otomatis sekali per hari bursa setelah 16:00 WIB (Telegram harus sudah diatur)"><input id="rtx-eod" type="checkbox"${LS("rt_eod",true)?" checked":""}> Evaluasi otomatis 16:00</label>
     <label class="rt-lk" title="Buang transaksi yang broker pembelinya sama dengan broker penjual (silang): bukan tekanan beli/jual sungguhan"><input id="rtx-cross" type="checkbox"${CFG.dropCross!==false?" checked":""}> Abaikan transaksi silang broker</label>
+    <button class="ex-btn" data-act="rtRpList" title="Putar ulang tape hari yang sudah diarsipkan (3 hari terakhir) dengan jam virtual">⏪ Replay tape</button>
+    <button class="ex-btn" data-act="rtJrnAi" title="AI mereview jurnal posisi 📌 (win rate, R, pola kesalahan)">🤖 Review jurnal</button>
+    <label class="rt-lk" title="Alert saat lot besar mulai dominan membeli sementara lot kecil menjual (dan lot besar masih membeli 15 menit terakhir)"><input id="rtx-pola" type="checkbox"${CFG.polaAlert!==false?" checked":""}> Alert pola komposisi 🧮</label>
+    <label class="rt-lk" title="Saat rata² perubahan harga saham tersibuk ≤ −ambang, alert beli diberi tanda atau diredam"><select id="rtx-rg"><option value="tandai"${CFG.rgMode==="tandai"||!CFG.rgMode?" selected":""}>Pasar melemah: beri tanda</option><option value="redam"${CFG.rgMode==="redam"?" selected":""}>Pasar melemah: redam alert beli</option><option value="off"${CFG.rgMode==="off"?" selected":""}>Filter pasar mati</option></select> ambang −<input id="rtx-rgt" type="number" min="0.3" step="0.1" value="${CFG.rgThr>0?CFG.rgThr:1}" style="width:50px">%</label>
     <button class="ex-btn" data-act="rtHealth" title="Periksa token, REST, cakupan data, dan koneksi dalam satu klik">🩺 Cek kesehatan data</button>
     <label class="rt-lk">🤖 Penyedia AI <select id="rtai-prov"><option value="anthropic"${(LS("rt_ai_prov","")||"anthropic")==="anthropic"?" selected":""}>Claude (Anthropic)</option><option value="gemini"${LS("rt_ai_prov","")==="gemini"?" selected":""}>Gemini (Google)</option></select></label>
     <label class="rt-lk">🔑 API key Claude <input id="rtai-key" type="password" autocomplete="off" placeholder="sk-ant-…" value="${E(LS("rt_ai_key","")||"")}" style="width:140px"></label>
@@ -1748,7 +1780,7 @@ function dyn(){
   const chg=a=>`<span class="${a.chg>=0?"ex-up":"ex-dn"}">${pctS(a.chg)}</span>`;
   const px=a=>`${fpx(a.last)} ${chg(a)}`;
   // keterlambatan & cakupan data
-  let t0=Infinity,tl=0; for(const x of RT.trades){ if(x.ts<t0) t0=x.ts; if(x.ts>tl) tl=x.ts; }
+  let t0=Infinity,tl=0; { const T=RT.trades; for(let i=0;i<T.length&&i<200;i++) if(T[i].ts<t0) t0=T[i].ts; for(const k in RT.lastTs) if(RT.lastTs[k]>tl) tl=RT.lastTs[k]; }   // awal dari 200 transaksi tertua, akhir dari waktu terakhir per saham (tanpa memindai seluruh riwayat)
   const lag=tl?Math.round((now-tl)/1000):null, openMkt=s.open!==false;
   const tk0=tokenInfo(), tokTxt=tk0?` · <span class="${tk0.kind==="ok"?"":"ex-dn"}">${tk0.txt}</span>`:"";
   const tokWarn=tk0&&tk0.kind!=="ok"&&CFG.rest?`<div class="ex-warn" style="margin-top:6px">${tk0.kind==="none"?"Token Stockbit belum ada. Buka stockbit.com dalam keadaan login (extension akan menyinkron token otomatis) atau isi manual di Pengaturan.":tk0.kind==="exp"?"Token Stockbit kedaluwarsa. Buka stockbit.com dan login ulang agar extension menyinkron token baru.":"Token Stockbit habis sekitar "+tk0.m+" menit lagi; aplikasi mencoba sinkron otomatis."} <button class="ex-btn" data-act="rtTokSync">🔄 Sinkron token sekarang</button></div>`:"";
@@ -1819,7 +1851,7 @@ function dyn(){
     RT.bdWant=Array.from(new Set(lack.sort((p,q)=>(q.tv||0)-(p.tv||0)).map(a=>a.tk))).slice(0,40);
   }
   const bsHead=RT.mode==="cum"?`sejak Mulai${RT.cumDay?" · "+E(RT.cumDay):""}`:`${CFG.accWin} menit terakhir`;
-  const RP=repeatList().filter(fz), SP=memo("sp",splitRaw).filter(fz);
+  const RP=repeatList().filter(fz), SP=memo("sp",splitRaw).filter(fz), KG=memo("kg",compRaw).filter(fz), BT=memo("bt",btRaw).filter(fz), BH=memo("bh",bhList).filter(fz), JR=jrnRows(), JS=jrnStats(JR);
   /* ---------- Combo Running Trade + Emiten teraktif (mengikuti Min lot & filter terpusat) ---------- */
   const ownCm=X.ownTickers(), nowC=Date.now(), mmss=v=>{ v=Math.round(v); return String(Math.floor(v/60)).padStart(2,"0")+":"+String(v%60).padStart(2,"0"); };
   const sgH=new Set(H.map(a=>a.tk)), sgA=new Set(A.map(a=>a.tk)), sgB=new Set(B.filter(whale).map(a=>a.tk)), sgF=new Set(F.filter(a=>a.net>0).map(a=>a.tk)), sgC=new Map(CF.map(a=>[a.tk,a.n]));
@@ -1866,6 +1898,24 @@ function dyn(){
     {h:"Harga",k:a=>a.hi,r:a=>a.lo===a.hi?fpx(a.lo):fpx(a.lo)+"–"+fpx(a.hi)},{h:"Interval rata² (dtk)",k:a=>a.mean,r:a=>a.mean.toFixed(1)},
     {h:"Pola",s:1,k:a=>a.reg?"1":"0",r:a=>a.reg?`<span title="Jarak antar transaksi sangat teratur (CV ${a.cv.toFixed(2)}): ciri algo/iceberg">🤖 Teratur</span>`:`<span class="ex-mut" title="CV ${a.cv.toFixed(2)}">Acak</span>`},
     {h:"Terakhir (dtk)",k:a=>a.age,r:a=>a.age}];
+  const segBar=(vals,tot)=>`<div style="display:flex;height:11px;min-width:120px;border-radius:3px;overflow:hidden;background:rgba(128,128,128,.25)">${vals.map((v,i)=>tot>0&&v>0?`<span title="${GR[i][2]} lot: ${(v/tot*100).toFixed(0)}% · ${fv(v)}" style="width:${(v/tot*100).toFixed(2)}%;background:${GCOL[i]}"></span>`:"").join("")}</div>`;
+  const pcl=p=>p>=55?"ex-up":p<=45?"ex-dn":"";
+  const kgC=[{h:"Ticker",s:1,k:a=>a.tk,r:a=>tkc(a.tk)},{h:"Total nilai",k:a=>a.tot,r:a=>fv(a.tot)},{h:"Beli %",k:a=>a.bp,r:a=>`<b class="${pcl(a.bp)}">${a.bp.toFixed(0)}%</b>`},
+    ...GR.map((gr,i)=>({h:gr[2]+" lot",k:a=>{ const x=a.g[i], v=x.bv+x.sv; return v>0?x.bv/v*100:-1; },r:a=>{ const x=a.g[i], v=x.bv+x.sv; if(!(v>0)) return '<span class="ex-mut">–</span>'; const p=x.bv/v*100;
+      return `<span class="${pcl(p)}" title="Beli ${fv(x.bv)} (${a.tb>0?(x.bv/a.tb*100).toFixed(0):0}% dari seluruh beli) · Jual ${fv(x.sv)} (${a.ts>0?(x.sv/a.ts*100).toFixed(0):0}% dari seluruh jual) · ${fpx(x.n)} transaksi"><b>${p.toFixed(0)}%</b></span><div class="ex-mut" style="font-size:10px">${(v/a.tot*100).toFixed(0)}% nilai</div>`; }})),
+    {h:"Komposisi beli",k:a=>a.tb,r:a=>segBar(a.g.map(x=>x.bv),a.tb)},{h:"Komposisi jual",k:a=>a.ts,r:a=>segBar(a.g.map(x=>x.sv),a.ts)},
+    {h:"Besar − kecil",k:a=>a.diff==null?-999:a.diff,r:a=>a.diff==null?'<span class="ex-mut">–</span>':`<span class="${a.diff>=15?"ex-up":a.diff<=-15?"ex-dn":""}" title="Beli% kelompok ≥200 lot dikurangi beli% kelompok <50 lot (poin persen)">${a.diff>0?"+":""}${a.diff.toFixed(0)}</span>`},
+    {h:"Besar 15 mnt",k:a=>a.wBig==null?-1:a.wBig,r:a=>a.wBig==null?'<span class="ex-mut">–</span>':`<span class="${pcl(a.wBig)}" title="Persen beli pada transaksi ≥200 lot dalam 15 menit terakhir (${a.wBigN} transaksi)"><b>${a.wBig.toFixed(0)}%</b></span><div class="ex-mut" style="font-size:10px">${fv(a.wBigV)}</div>`},
+    {h:"Tren",s:1,k:a=>a.trend,r:a=>a.trend==="U"?'<span class="ex-up" title="Beli lot besar 15 menit terakhir lebih kuat dari rata² hari ini">▲ menguat</span>':a.trend==="D"?'<span class="ex-dn" title="Beli lot besar 15 menit terakhir melemah dibanding rata² hari ini">▼ melemah</span>':a.trend==="F"?'<span class="ex-mut">► datar</span>':'<span class="ex-mut">–</span>'},
+    {h:"Pola",s:1,k:a=>a.pola,r:a=>a.pola==="A"?'<span class="ex-up" title="Lot besar (≥200) dominan beli sementara lot kecil (<50) menjual: pola akumulasi oleh pemain besar">🟢 Besar beli · kecil jual</span>':a.pola==="D"?'<span class="ex-dn" title="Lot besar menjual sementara lot kecil membeli: pola distribusi">🔴 Besar jual · kecil beli</span>':a.pola==="B"?'<span class="ex-up" title="Semua kelompok lot dominan beli">🟡 Semua beli</span>':'<span class="ex-mut">–</span>'}];
+  const btC=[{h:"Ticker",s:1,k:a=>a.tk,r:a=>tkc(a.tk)},{h:"Total nilai",k:a=>a.tot,r:a=>fv(a.tot)},
+    {h:"Net asing",k:a=>a.nF,r:a=>`<span class="${a.nF>0?"ex-up":a.nF<0?"ex-dn":"ex-mut"}">${a.nF>0?"+":""}${fv(a.nF)}</span>`},{h:"Net lokal",k:a=>a.nL,r:a=>`<span class="${a.nL>0?"ex-up":a.nL<0?"ex-dn":"ex-mut"}">${a.nL>0?"+":""}${fv(a.nL)}</span>`},
+    {h:"Net pemerintah",k:a=>a.nG,r:a=>`<span class="${a.nG>0?"ex-up":a.nG<0?"ex-dn":"ex-mut"}">${a.nG>0?"+":""}${fv(a.nG)}</span>`},
+    {h:"Beli oleh asing",k:a=>a.bFp==null?-1:a.bFp,r:a=>a.bFp==null?"–":a.bFp.toFixed(0)+"%"},{h:"Jual oleh asing",k:a=>a.sFp==null?-1:a.sFp,r:a=>a.sFp==null?"–":a.sFp.toFixed(0)+"%"},{h:"Dominan",s:1,k:a=>a.dom,r:a=>a.dom?E(a.dom):"–"}];
+  const bhC=[{h:"Ticker",s:1,k:a=>a.tk,r:a=>tkc(a.tk)},{h:"Broker",s:1,k:a=>a.br,r:a=>`<b>${E(a.br)}</b>`},{h:"Hari beruntun",k:a=>a.n,r:a=>`<b class="${a.n>=3?"ex-up":""}">${a.n} hari</b>${a.n>=3?" 🔁":""}`},
+    {h:"Beli hari ini",k:a=>a.v,r:a=>fv(a.v)},{h:"Net hari ini",k:a=>a.net,r:a=>`<span class="${a.net>0?"ex-up":"ex-dn"}">${a.net>0?"+":""}${fv(a.net)}</span>`},{h:"Total beli (hari ini + riwayat)",k:a=>a.sum,r:a=>fv(a.sum)}];
+  const jrC=[{h:"Ticker",s:1,k:a=>a.tk,r:a=>tkc(a.tk)},{h:"Diikuti",s:1,k:a=>a.ts,r:a=>new Date(a.ts+7*3600000).toISOString().slice(5,16).replace("T"," ")},{h:"Entri",k:a=>a.en,r:a=>fpx(a.en)},{h:"SL",k:a=>a.sl,r:a=>fpx(a.sl)},
+    {h:"Keluar / kini",k:a=>a.px,r:a=>fpx(a.px)},{h:"Status",s:1,k:a=>a.st,r:a=>a.st==="OPEN"?'<span class="ex-mut">terbuka</span>':a.st==="SL"?'<span class="ex-dn">SL</span>':`<span class="ex-up">${E(a.st)}</span>`},{h:"R",k:a=>a.r,r:a=>`<b class="${a.r>0?"ex-up":a.r<0?"ex-dn":""}">${fR(a.r)}</b>`}];
   const spC=[{h:"Ticker",s:1,k:a=>a.tk,r:a=>tkc(a.tk)},{h:"Sisi",s:1,k:a=>a.side,r:a=>`<span class="${a.side==="B"?"ex-up":"ex-dn"}">${a.side==="B"?"HAKA":"HAKI"}</span>`},{h:"Pecahan",k:a=>a.n,r:a=>a.n},
     {h:"Total lot",k:a=>a.tl,r:a=>fpx(a.tl)},{h:"Total nilai",k:a=>a.v,r:a=>fv(a.v)},{h:"Rata² lot",k:a=>a.avg,r:a=>fpx(Math.round(a.avg))},{h:"Lot terbesar",k:a=>a.mx,r:a=>fpx(a.mx)},
     {h:"Harga",k:a=>a.hi,r:a=>a.lo===a.hi?fpx(a.lo):fpx(a.lo)+"–"+fpx(a.hi)},{h:"Broker",s:1,k:a=>a.br,r:a=>a.br?`<b>${E(a.br)}</b>`:"-"},{h:"Durasi (dtk)",k:a=>a.span,r:a=>a.span},
@@ -1953,13 +2003,14 @@ function dyn(){
     · ${s.trades} transaksi di memori (${s.trades?Math.round(s.brk/s.trades*100):0}% bertanda broker)${s.restored?` (${s.restored} dipulihkan)`:""}${s.est?` (${s.est} sisi ditebak ~)`:""}${s.dup?` · ${s.dup} duplikat WS/REST dibuang`:""} · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""}`;
   const covP=RT.cov&&RT.cov.got>=300?RT.cov.got/(RT.cov.got+RT.cov.miss)*100:null;
   const covTxt=covP==null?"":` · <span class="${covP>=95?"ex-up":covP>=85?"ex-mut":"ex-dn"}" title="Perkiraan persen transaksi pasar yang berhasil ditangkap (dari lompatan trade_number). Di bawah 90%: perkecil Interval REST atau isi Min lot agar jalur lot besar aktif.">cakupan ${covP.toFixed(0)}%</span>`;
-  const statCompact=`${RT.on?"🟢 Merekam":"⚪ Berhenti"}${RT.frozen?" · ⏸ <b>Tampilan dibekukan</b>":""}${s.open===false?` · 🔒 Pasar tutup (data terakhir ${E(s.dataDate||"-")})`:""}${lagTxt}${tokTxt} · ${fpx(s.trades)} transaksi${covTxt} · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""} <button class="ex-btn" data-act="rtConn" style="font-size:11px;padding:1px 8px" title="Frame WebSocket, baris REST, duplikat, persen transaksi bertanda broker">${RT.connOpen?"▾":"▸"} detail koneksi</button>`;
+  const rgTxt=rgBad()?` · <span class="ex-dn" title="Rata² perubahan harga saham tersibuk ≤ −${CFG.rgThr||1}%: sinyal beli lebih sering gagal. Mode: ${CFG.rgMode==="redam"?"alert beli diredam":"alert beli diberi tanda"}.">⚠️ pasar melemah ${mkIdx().toFixed(1)}%</span>`:"";
+  const statCompact=`${RT.on?"🟢 Merekam":"⚪ Berhenti"}${RT.frozen?" · ⏸ <b>Tampilan dibekukan</b>":""}${s.open===false?` · 🔒 Pasar tutup (data terakhir ${E(s.dataDate||"-")})`:""}${lagTxt}${tokTxt} · ${fpx(s.trades)} transaksi${covTxt}${rgTxt} · Total HAKA <span class="ex-up">${fv(tot[0])}</span> / HAKI <span class="ex-dn">${fv(tot[1])}</span>${CFG.minLot>0?` <span class="ex-mut">(lot ≥ ${fpx(CFG.minLot)})</span>`:""} <button class="ex-btn" data-act="rtConn" style="font-size:11px;padding:1px 8px" title="Frame WebSocket, baris REST, duplikat, persen transaksi bertanda broker">${RT.connOpen?"▾":"▸"} detail koneksi</button>`;
   const emptyWarn=(RT.on&&!s.trades&&s.open!==false&&Date.now()-(s.startAt||0)>8000)?`<div class="ex-warn" style="margin-top:6px">Belum ada transaksi masuk. ${!CFG.rest?"<b>Sumber REST polling sedang mati</b> dan WebSocket Stockbit hanya mengirim frame biner yang tidak bisa dibaca — buka ⚙ Pengaturan lalu centang <b>Sumber REST polling</b>.":s.restErr?"REST: <b>"+E(s.restErr)+"</b>":"REST aktif tetapi belum ada baris; tunggu beberapa detik atau cek token/Endpoint REST di Pengaturan."}</div>`:"";
   const statHtml=rk?`<div class="ex-mut">${statCompact}${emptyWarn}${RT.connOpen?`<div style="margin-top:6px">${connFull}</div>`:""}</div>`:`<div class="ex-mut">${connFull}</div>`;
   const flowHint=rk?`<div class="rt-flow ex-mut"><b>Cara pakai:</b> ① <b>Radar</b> = saham yang banyak sinyalnya → ② <b>Combo</b> = apakah benar-benar sedang dibeli sekarang → ③ <b>Lot besar</b> = ada uang besar? Perlu lebih dalam (HAKA, bandar, asing, sektor, gain)? Pilih tampilan <b>Lengkap</b>.</div>`:"";
   el.innerHTML=`${flowHint}<div class="ex-card">${statHtml}
     ${s.symBad>s.symOk?`<div class="ex-warn" style="margin-top:6px">Filter symbols[] tampaknya diabaikan Stockbit (respons berisi saham lain), jadi pemantauan per ticker tidak efektif. Kosongkan Ticker otomatis/manual untuk memakai seluruh pasar, atau kirim contoh respons ke chat.</div>`:""}${s.restErr?`<div class="ex-warn" style="margin-top:6px">REST: ${E(s.restErr)}</div>`:""}${s.trades>=30&&!s.brk?`<div class="ex-warn" style="margin-top:6px">Running trade tidak membawa kode broker (0 dari ${s.trades} transaksi), jadi kolom Beli → Jual, tabel Bandar, dan Asing kosong. ${CFG.bday?(RT.bdErr?`Cadangan Broker Summary harian gagal: <b>${E(RT.bdErr)}</b> — cek Token dan Endpoint Broker Summary di Pengaturan. `:`Cadangan aktif: <b>Broker Summary harian Stockbit</b> dipakai untuk kolom Top 3 broker (bertanda "harian"), sinyal 🐋 dan 🌍 (${Array.from(RT.bday.values()).filter(e=>e.ok).length} saham terambil). `):"Cadangan Broker Summary harian dimatikan di pengaturan. "} Nama field baris REST: <b>${E(RT.restKeys.join(", ")||"-")}</b>. Kirim isi Diagnostik (📋 Salin diagnostik) ke chat bila field broker ada tetapi namanya belum dikenali.</div>`:""}${fltChip}${secNote}${tokWarn}${lagWarn}${covWarn}${feedWarn}${warn}</div>
-  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${aiHtml()}${healthHtml()}${eodHtml()}${rk?radarHtml+comboHtml+scHtml+lotHtml:comboHtml+scHtml+radarHtml}
+  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${rpHtml()}${aiHtml()}${healthHtml()}${eodHtml()}${rk?radarHtml+comboHtml+scHtml+lotHtml:comboHtml+scHtml+radarHtml}
   ${rk?"":`  ${gainCard}
   ${gsCard}
   ${ghCard}
@@ -1980,6 +2031,20 @@ function dyn(){
   <div class="ex-card"><h3>🧩 Order besar dipecah — nomor order sama (${CFG.accWin} menit terakhir, ${SP.length} order)</h3>
     ${stbl("rtsp",spC,SP,"Belum ada order besar yang dipecah (min 3 pecahan, nilai ≥ batas lot besar). Nomor order hanya terisi untuk sebagian transaksi.",{max:40})}
     <div class="ex-mut" style="margin-top:6px;line-height:1.55">Beberapa transaksi dengan nomor order yang sama = satu order besar yang dieksekusi sedikit demi sedikit (ciri akumulasi/distribusi yang menyamar). ⏳ masih berjalan = ada pecahan baru dalam 90 detik terakhir. Berbeda dengan "Order berulang" yang menebak dari lot sama; ini memakai nomor order asli dari Stockbit.</div></div>
+  <div class="ex-card"><h3>🧮 Komposisi akumulasi beli vs jual per kelompok lot (${KG.length} saham, hari ini)</h3>
+    <div class="ex-mut" style="margin:2px 0 6px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">${GR.map((g,i)=>`<span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${GCOL[i]};vertical-align:-1px"></span> ${g[2]} lot</span>`).join("")}</div>
+    ${stbl("rtkg",kgC,KG,"Belum cukup data (min 20 transaksi per saham). Akumulasi dihitung dari semua lot, tidak terpengaruh Min lot.",{max:60})}
+    <div class="ex-mut" style="margin-top:6px;line-height:1.55">Setiap kolom kelompok lot = <b>persen nilai yang berupa pembelian (HAKA)</b> di kelompok itu (hijau ≥55%, merah ≤45%) dan porsi kelompok itu terhadap total nilai. Dua bar menunjukkan <b>dari kelompok lot mana</b> uang beli dan uang jual berasal. Pola 🟢 = lot besar membeli sementara lot kecil menjual (jejak akumulasi); 🔴 sebaliknya (jejak distribusi). Ini ringkasan aliran, bukan jaminan arah harga.</div></div>
+  <div class="ex-card"><h3>🌐 Jenis broker — asing / lokal / pemerintah (${CFG.accWin} menit terakhir)</h3>
+    ${stbl("rtbt",btC,BT,"Belum ada data jenis broker. Stockbit sering mengirim BROKER_TYPE_UNSPECIFIED; cek isinya di 🩺 Cek kesehatan data (baris Jenis broker).",{max:40})}
+    <div class="ex-mut" style="margin-top:6px;line-height:1.55">Net = nilai dibeli − dijual oleh broker berjenis itu (dari kode broker pembeli/penjual pada transaksi yang punya data broker). Hanya terisi bila Stockbit mengirim jenis broker.</div></div>
+  <div class="ex-card"><h3>🔁 Broker konsisten lintas hari (${BH.length})</h3>
+    ${stbl("rtbh",bhC,BH,RT.bhErr?"Gagal memuat riwayat: "+RT.bhErr:"Belum ada broker yang membeli saham yang sama ≥2 hari berturut-turut (butuh Supabase dan riwayat running_trade_daily beberapa hari).",{max:40})}
+    <div class="ex-mut" style="margin-top:6px;line-height:1.55">Broker yang masuk 3 pembeli terbesar hari ini DAN termasuk 3 pembeli terbesar pada hari-hari sebelumnya, berturut-turut. Memakai riwayat harian yang disimpan aplikasi ke Supabase; diperbarui tiap jam.</div></div>
+  <div class="ex-card"><h3>📓 Jurnal posisi — ${JS.n} ditutup${JS.open?`, ${JS.open} terbuka`:""} <button class="ex-btn" data-act="rtJrnAi" style="float:right">🤖 Review jurnal</button></h3>
+    ${JS.n?`<div style="margin:4px 0 8px;line-height:1.7">Win rate <b>${JS.win.toFixed(0)}%</b> · rata² <b class="${JS.avgR>=0?"ex-up":"ex-dn"}">${fR(JS.avgR)}</b> per posisi · rata² untung ${fR(JS.avgW)} / rugi ${fR(JS.avgL)} · profit factor <b>${JS.pf===Infinity?"∞":JS.pf.toFixed(2)}</b> · terbaik ${fR(JS.best)} / terburuk ${fR(JS.worst)}${JS.n<20?` <span class="ex-mut">(sampel baru ${JS.n}; belum cukup untuk disimpulkan)</span>`:""}</div>`:""}
+    ${stbl("rtjr",jrC,JR,"Belum ada posisi 📌 yang punya entri dan SL. Klik 📌 di tabel untuk mengikuti posisi.",{max:25})}
+    <div class="ex-mut" style="margin-top:6px;line-height:1.55">R = (keluar − entri) ÷ (entri − SL): +1R berarti untung sebesar risiko awal. Posisi terbuka dihitung dengan harga terakhir.</div></div>
   <div class="ex-card"><h3>📊 Semua saham (${CFG.accWin} menit terakhir, ${M.length} saham) <button class="ex-btn" data-act="rtCopyMkt" style="float:right">📋 Salin CSV</button></h3>
     ${stbl("rtm",mC.concat(t3C,xC),M,"Belum ada transaksi.",{max:80,cls:a=>tcls(maxTier(a))})}<div class="ex-mut" style="margin-top:6px">Tanpa syarat sinyal, hanya filter pengaturan (min trx, harga, lot). Baris diwarnai bila lot terbesar saham itu tergolong besar. Umur = detik sejak transaksi terakhir; Trx/mnt = kecepatan tape. Bandingkan Net nilai & Net lot dengan Stockbit untuk jendela yang sama.</div></div>
   <div class="ex-card"><h3>🐋 Bandar akumulasi — broker net beli (${CFG.accWin} menit terakhir)</h3>${stbl("rtk",bC.concat(xC),B,bEmpty)}<div class="ex-mut" style="margin-top:6px">🐋 = broker menguasai ≥ 40% pembelian saham itu dan net belinya ≥ 2× batas. 🌍 = broker asing. Order beli yang dipecah menjadi banyak transaksi dihitung sebagai satu "beli besar".</div></div>
@@ -1997,10 +2062,11 @@ function dyn(){
   RT.mkt=M; RT.mktCols=mC.concat(t3C,xC);
 }
 /* ---------- riwayat sinyal & hit-rate ---------- */
-const TY={H:"🔥 HAKA",A:"🧲 Akumulasi",B:"🐋 Bandar",L:"🐘 Lot besar",M:"🚀 Momentum",C:"🎯 Konfluensi",G:"📈 Gain",I:"🤖 AI"};
+const TY={H:"🔥 HAKA",A:"🧲 Akumulasi",B:"🐋 Bandar",L:"🐘 Lot besar",M:"🚀 Momentum",C:"🎯 Konfluensi",G:"📈 Gain",I:"🤖 AI",K:"🧮 Komposisi"};
 const sigs=()=>{ const l=LS("rt_sig",[]); return Array.isArray(l)?l:[]; };
 function rec(ty,tk,px,info,ex){
-  const L=sigs(), z=zoneOf(tk), g={ty,tk,ts:Date.now(),px:px||RT.last[tk]||0,info,pr:presetName(),p5:null,p15:null,p30:null,m0:mkIdx(),mv:2,cs:csOf(tk)};
+  if(RPL){ if(RT.replay) RT.replay.fired.push({ty,tk,px:px||RT.last[tk]||0,ts:Date.now(),info}); return; }     // replay: dicatat terpisah, tidak mengotori riwayat sinyal asli
+  const L=sigs(), z=zoneOf(tk), g={ty,tk,ts:Date.now(),px:px||RT.last[tk]||0,info,pr:presetName(),p5:null,p15:null,p30:null,m0:mkIdx(),mv:2,cs:csOf(tk)}; if(rgBad()) g.rg=1;
   if(z){ g.zr=z.rr; g.zs=z.est?"E":z.st; g.zl=z.p.lo; g.zh=z.p.hi; g.sl=z.p.sl; g.tp1=z.p.tp1; g.o=null; }      // o: null=menunggu, "T"=TP1 dulu, "S"=SL dulu, "N"=tak tersentuh sampai penutupan, false=tak terukur
   if(ex) Object.assign(g,ex);
   L.push(g);
@@ -2104,7 +2170,11 @@ function beep(){
     o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t+.16); }); }catch(e){}
 }
 function askPerm(){ try{ if(typeof Notification!=="undefined"&&Notification.permission==="default") Notification.requestPermission().then(p=>{ if(p!=="granted") X.toast("Izin notifikasi browser ditolak","down"); }); }catch(e){} }
+const rgBad=()=>{ if(CFG.rgMode==="off") return false; const m=mkIdx(); return typeof m==="number"&&m<=-(CFG.rgThr>0?CFG.rgThr:1); };   // pasar melemah: rata² perubahan harga saham tersibuk <= -ambang
+const BUYE=["🔥","🐋","🧲","🚀","📈","🎯","🧮"];
 function fire(msg){
+  if(RPL){ if(RT.replay) RT.replay.alerts.push({ts:Date.now(),msg}); return; }
+  if(BUYE.some(e=>msg.indexOf(e)===0)&&rgBad()){ if(CFG.rgMode==="redam"){ RT.st.rgMuted=(RT.st.rgMuted||0)+1; return; } msg+="  ⚠️ pasar melemah ("+mkIdx().toFixed(1)+"%)"; }
   X.notify(msg,CFG.tg);
   if(CFG.snd) beep();
   try{ if(CFG.bn&&typeof Notification!=="undefined"&&Notification.permission==="granted"&&document.hidden) new Notification("⚡ Running Trade",{body:msg.replace(/^[^\s]+\s/,"")}); }catch(e){}
@@ -2239,7 +2309,7 @@ function digestText(kind){
   const CF=confList().slice(0,n), am=accelMap(), up=[], dn=[], M=marketList(); let tb=0,ts=0; M.forEach(a=>{ tb+=a.bv; ts+=a.sv; });
   am.forEach((a,tk)=>{ if(a.sig==="U") up.push({tk,a}); else if(a.sig==="D") dn.push({tk,a}); });
   up.sort((p,q)=>q.a.net-p.a.net); dn.sort((p,q)=>p.a.net-q.a.net);
-  const from=now-CFG.accWin*60000, bg=[], ownD=X.ownTickers(); for(const x of RT.trades){ if(x.ts<from||(CFG.minLot&&x.lot<CFG.minLot)||!okTk(x.tk,1e9,ownD)) continue; const t=lotTier(x); if(t>0) bg.push({x,v:x.px*x.lot*100}); }
+  const from=now-CFG.accWin*60000, bg=[], ownD=X.ownTickers(); winEach(from,x=>{ if((CFG.minLot&&x.lot<CFG.minLot)||!okTk(x.tk,1e9,ownD)) return; const t=lotTier(x); if(t>0) bg.push({x,v:x.px*x.lot*100}); });
   bg.sort((p,q)=>q.v-p.v);
   const L=sigs().map(g=>retAt(g,"p30")).filter(v=>v!==null), win=L.filter(v=>v>0).length;
   const lines=[`📊 <b>Digest Running Trade</b> · ${hh} WIB (${kind})`,`Jendela ${CFG.accWin} menit · ${M.length} saham · Buy ${fv(tb)} / Sell ${fv(ts)} (${tb+ts?Math.round(tb/(tb+ts)*100):0}% Buy)`,""];
@@ -2386,7 +2456,7 @@ const rsOf=a=>{ const ih=ihsgNow(); return ih&&a.gc!=null?a.gc-ih.pct:null; };
 
 /* ---------- alert ---------- */
 function alerts(){
-  if(!RT.on) return;
+  if(!RT.on&&!RPL) return;
   const now=Date.now(), cool=5*60000;
   hakaList().forEach(a=>{
     if(now-(RT.flag["H"+a.tk]||0)<cool) return; RT.flag["H"+a.tk]=now;
@@ -2403,6 +2473,18 @@ function alerts(){
     rec("A",a.tk,a.last,`net ${fv(a.net)}, skor ${a.score}${a.topBrk?", "+a.topBrk:""}`);
     fire(`🧲 ${a.tk} terakumulasi: net beli ${fv(a.net)} dalam ${CFG.accWin} menit (skor ${a.score}${a.topBrk?", broker "+a.topBrk:""})`);
   });
+  if(CFG.polaAlert!==false&&now-(RT.polaAt||0)>15000){      // pola komposisi: lot besar beli + lot kecil jual, dan lot besar MASIH membeli 15 menit terakhir
+    RT.polaAt=now; const P=RT.polaPrev||(RT.polaPrev=new Map());
+    memo("kg",compRaw).forEach(r=>{
+      const was=P.get(r.tk); P.set(r.tk,r.pola);
+      if(r.pola!=="A"||was==="A"||was===undefined) return;          // hanya saat BARU berubah menjadi 🟢; keadaan awal dicatat diam-diam
+      if(r.wBig!=null&&r.wBig<55) return;
+      const k="K"+r.tk+RT.cumDay; if(now-(RT.flag[k]||0)<30*60000) return; RT.flag[k]=now;
+      let z=""; try{ const q=zoneOf(r.tk); if(q&&q.p) z=" · entri "+q.p.lo+"–"+q.p.hi+", SL "+q.p.sl+", TP1 "+q.p.tp1; }catch(e){}
+      rec("K",r.tk,RT.last[r.tk],"besar beli "+r.bgP.toFixed(0)+"% · kecil beli "+r.smP.toFixed(0)+"%"+(r.wBig!=null?", besar 15 mnt "+r.wBig.toFixed(0)+"%":""));
+      fire("🧮 "+r.tk+": lot besar (≥200) beli "+r.bgP.toFixed(0)+"% sementara lot kecil (<50) beli hanya "+r.smP.toFixed(0)+"% — pola akumulasi"+(r.wBig!=null?", lot besar 15 mnt terakhir "+r.wBig.toFixed(0)+"%":"")+z);
+    });
+  }
   if(CFG.momAlert){
     const own=X.ownTickers();
     accelMap().forEach((a,tk)=>{
@@ -2428,10 +2510,10 @@ function alerts(){
       }); }
     }
   }
-  gainTrack();
-  if(cloudOk()&&RT.gd&&RT.gd.dirty&&now-(RT.gdSave||0)>300000){ RT.gdSave=now; saveGainers("auto").catch(()=>{}); }
-  ihsgTick().catch(()=>{});
-  if(CFG.autoGh&&typeof cloudOk==="function"&&cloudOk()&&PREV.for&&RT.gHistDay!==RT.cumDay){ RT.gHistDay=RT.cumDay; loadGainHist(true).catch(()=>{}); }     // sekali per hari bursa
+  if(!RPL) gainTrack();
+  if(!RPL&&cloudOk()&&RT.gd&&RT.gd.dirty&&now-(RT.gdSave||0)>300000){ RT.gdSave=now; saveGainers("auto").catch(()=>{}); }
+  if(!RPL) ihsgTick().catch(()=>{});
+  if(!RPL&&CFG.autoGh&&typeof cloudOk==="function"&&cloudOk()&&PREV.for&&RT.gHistDay!==RT.cumDay){ RT.gHistDay=RT.cumDay; loadGainHist(true).catch(()=>{}); }     // sekali per hari bursa
   if(CFG.confAlert){
     confList().filter(r=>r.score>=75&&r.n>=4).forEach(r=>{
       const k="C"+r.tk; if(now-(RT.flag[k]||0)<15*60000) return; RT.flag[k]=now;
@@ -2497,6 +2579,7 @@ function applyMinLot(v){        // satu jalur untuk kolom Min lot di toolbar dan
 }
 X.onChange(e=>{ const id=e.target.id; if(id==="rtcmlive"){ RT.cmLive=!!e.target.checked; SV("rt_cmlive",RT.cmLive); dyn(); } else if(id==="rtcmconf"){ RT.cmConf=!!e.target.checked; SV("rt_cmconf",RT.cmConf); dyn(); } else if(id==="rtml"){ clearTimeout(RT.mlT); applyMinLot(e.target.value); } else if(id&&id.startsWith("rt-")){ clearTimeout(RT.mlT); readCfg(); } });
 X.act("rtToggle",()=>{
+  if(RPL){ X.toast("Mode replay aktif — klik ⏹ Keluar replay untuk kembali ke data live","down"); return; }
   readCfg(); RT.on=!RT.on;
   if(RT.on){ RT.st.startAt=Date.now(); RT.st.restErr=null; }
   applyPoll(); X.repaint();
@@ -2522,16 +2605,142 @@ X.act("rtReset",()=>{
 const copy=(t,msg)=>{ try{ navigator.clipboard.writeText(t).then(()=>X.toast(msg,"up")); }catch(e){ X.toast("Gagal menyalin","down"); } };
 X.act("rtClearSig",()=>{ SV("rt_sig",[]); dyn(); });
 X.act("rtCopySig",()=>copy(["waktu,jenis,preset,ticker,harga,p5,p15,p30,info,status_zona,sl,tp1,hasil_tp_sl"].concat(sigs().map(g=>[new Date(g.ts).toISOString(),g.ty,'"'+(g.pr||"")+'"',g.tk,g.px,g.p5,g.p15,g.p30,'"'+(g.info||"")+'"',g.zs||"",g.sl||"",g.tp1||"",g.o===undefined?"":String(g.o)].join(","))).join("\n"),"Riwayat sinyal disalin"));
+/* ---------- Replay tape: putar ulang hari yang diarsipkan dengan jam virtual (live tidak tersentuh; keluar = muat ulang halaman) ---------- */
+const IDBA="arch:", IDBM="archm:";
+const idbKeys=()=>idbDb().then(db=>new Promise((res,rej)=>{ const q=db.transaction("kv").objectStore("kv").getAllKeys(); q.onsuccess=()=>res(q.result||[]); q.onerror=()=>rej(q.error); }));
+const idbDel=k=>idbDb().then(db=>new Promise((res,rej)=>{ const tx=db.transaction("kv","readwrite"); tx.objectStore("kv").delete(k); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }));
+async function archSave(){       // arsip tape harian (maks. 3 hari terakhir) untuk replay; ditulis tiap ≥5 menit
+  if(!IDB.ok||RPL||!RT.cumDay||Date.now()-(IDB.archAt||0)<300000) return; IDB.archAt=Date.now();
+  const rows=[]; for(let i=RT.trades.length-1;i>=0&&rows.length<150000;i--){ const x=RT.trades[i]; if(dayOf(x.ts)!==RT.cumDay) break; rows.push(packT(x)); }
+  if(rows.length<500) return;
+  await idbPut(IDBA+RT.cumDay,{v:1,day:RT.cumDay,at:Date.now(),n:rows.length,rows:rows.reverse()}); await idbPut(IDBM+RT.cumDay,{day:RT.cumDay,n:rows.length,at:Date.now()});
+  const ks=(await idbKeys()).filter(k=>String(k).indexOf(IDBM)===0).sort(); while(ks.length>3){ const d=String(ks.shift()).slice(IDBM.length); await idbDel(IDBA+d); await idbDel(IDBM+d); }
+}
+async function rpList(){
+  try{ const ks=(await idbKeys()).filter(k=>String(k).indexOf(IDBM)===0).sort().reverse(); const out=[]; for(const k of ks){ const m=await idbGet(k); if(m) out.push(m); } RT.rpDays=out; RT.rpErr=""; }
+  catch(e){ RT.rpDays=[]; RT.rpErr=String(e&&e.message||e); }
+  dyn();
+}
+function rpReset(day){ RT.trades=[]; RT.seen.clear(); RT.fp.clear(); RT.cum.clear(); RT.cumF.clear(); RT.cumFSince=0; RT.cumFLegacy=0; RT.combo.clear(); RT.cmbPrev.clear(); RT.last={}; RT.lastTs={}; RT.lastSide={}; RT.flag={}; RT.mm={}; RT.cumDay=day; RT.comboDay=day; RT.st.trades=0; RT.st.brk=0; RT.dirty++; }
+function rpFeed(upto){
+  const R=RT.replay; let n=0;
+  while(R.i<R.rows.length&&R.rows[R.i].ts<=upto){ const t=R.rows[R.i++]; RT.trades.push(t); cumAdd(t); comboAdd(t); RT.last[t.tk]=t.px; RT.lastTs[t.tk]=Math.max(RT.lastTs[t.tk]||0,t.ts); RT.lastSide[t.tk]=t.side; if(t.buyer||t.seller) RT.st.brk++; n++; }
+  if(n){ RT.st.trades=RT.trades.length; RT.dirty++; }
+  return n;
+}
+function rpStart(day,rows){
+  rows=rows.slice().sort((a,b)=>a.ts-b.ts); if(!rows.length) return false;
+  RT.on=false; try{ applyPoll(); }catch(e){}
+  RT.replay={day,rows,i:0,speed:30,alerts:[],fired:[],start:rows[0].ts,end:rows[rows.length-1].ts};
+  RPL={v0:rows[0].ts+60000,r0:RDate.now(),sp:0}; rpReset(day); rpFeed(RPL.v0); RT.st.open=true; RT.polaPrev=null; return true;
+}
+async function rpOpen(day){
+  const st=await idbGet(IDBA+day); if(!st||!Array.isArray(st.rows)){ X.toast("Arsip tidak ditemukan","down"); return; }
+  try{ saveTrades(); idbSave(); }catch(e){}          // simpan keadaan live dulu; setelah replay aktif semua penyimpanan diblokir
+  if(!rpStart(day,st.rows.filter(Array.isArray).map(unpackT))){ X.toast("Arsip kosong","down"); return; }
+  X.toast("⏪ Mode replay "+day+" aktif — data live tidak disentuh; ⏹ Keluar replay memuat ulang halaman","up"); dyn();
+}
+function rpSeek(ts){
+  const R=RT.replay; if(!R) return; ts=Math.min(R.end,Math.max(R.start,ts)); const sp=RPL.sp;
+  rpReset(R.day); R.i=0; R.alerts=[]; R.fired=[]; RT.polaPrev=null; rpFeed(ts); RPL.v0=ts; RPL.r0=RDate.now(); RPL.sp=sp;
+}
+function rpSet(sp){ if(!RPL) return; RPL.v0=Date.now(); RPL.r0=RDate.now(); RPL.sp=sp; }
+function replayTick(){
+  const R=RT.replay; if(!R||!RPL) return; const vn=Date.now(); rpFeed(vn);
+  if(RPL.sp>0&&vn>=R.end){ RPL.v0=R.end; RPL.r0=RDate.now(); RPL.sp=0; X.toast("⏪ Replay selesai (akhir tape)","up"); }
+}
+function rpHtml(){
+  if(!RPL){
+    if(!RT.rpDays) return "";
+    return '<div class="ex-card"><h3>⏪ Replay tape <button class="ex-btn" data-act="rtRpListX" style="float:right">✖ Tutup</button></h3>'+(RT.rpDays.length?RT.rpDays.map(d=>'<button class="ex-btn" data-rp-day="'+E(d.day)+'">▶ Putar '+E(d.day)+' ('+fpx(d.n)+' transaksi)</button> ').join("")+'<div class="ex-mut" style="margin-top:6px;line-height:1.55">Memutar ulang tape hari itu dengan jam virtual: tabel, alert, dan pola bekerja seperti saat itu. Alert tidak dikirim ke Telegram dan tidak mengotori riwayat sinyal. Keluar = halaman dimuat ulang (data live kembali).</div>':'<div class="ex-mut">Belum ada arsip. Arsip dibuat otomatis tiap ±5 menit selama merekam (3 hari terakhir); arsip pertama muncul setelah perekaman hari ini berjalan.'+(RT.rpErr?" ("+E(RT.rpErr)+")":"")+'</div>')+'</div>';
+  }
+  const R=RT.replay, vn=Date.now(), pct=Math.max(0,Math.min(100,(vn-R.start)/Math.max(1,R.end-R.start)*100)), tm=new Date(vn).toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta"}), ev={};
+  R.fired.forEach(f=>{ const c=RT.last[f.tk]; if(!(c>0)||!(f.px>0)) return; const r=(c-f.px)/f.px*100, e=ev[f.ty]||(ev[f.ty]={n:0,w:0,s:0}); e.n++; if(r>0) e.w++; e.s+=r; });
+  const evT=Object.keys(ev).map(k=>(TY[k]||k)+": "+ev[k].n+" sinyal, menang "+Math.round(ev[k].w/ev[k].n*100)+"%, rata² "+(ev[k].s/ev[k].n>=0?"+":"")+(ev[k].s/ev[k].n).toFixed(1)+"%").join(" · ");
+  return '<div class="ex-card" style="border:2px solid #f59e0b"><h3>⏪ MODE REPLAY — '+E(R.day)+' · jam virtual <b>'+tm+'</b> ('+pct.toFixed(0)+'%) '+(RPL.sp>0?'<span class="ex-up">▶ berjalan ×'+RPL.sp+'</span>':'<span class="ex-mut">⏸ jeda</span>')+'</h3>'
+    +'<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><button class="ex-btn" data-act="rtRpBack">⏪ −15 mnt</button>'+(RPL.sp>0?'<button class="ex-btn" data-act="rtRpPause">⏸ Jeda</button>':'<button class="ex-btn" data-act="rtRpPlay">▶ Putar</button>')+'<button class="ex-btn" data-act="rtRpFwd">⏩ +15 mnt</button><button class="ex-btn" data-act="rtRpSp">Kecepatan ×'+R.speed+'</button><button class="ex-btn" data-act="rtRpExit">⏹ Keluar replay</button></div>'
+    +'<div style="height:6px;border-radius:3px;background:rgba(128,128,128,.25);overflow:hidden"><div style="height:100%;width:'+pct.toFixed(1)+'%;background:#f59e0b"></div></div>'
+    +'<div class="ex-mut" style="margin-top:6px;line-height:1.6">Alert terpicu: <b>'+R.alerts.length+'</b> · sinyal tercatat: <b>'+R.fired.length+'</b>'+(evT?'<br>Hasil sampai jam virtual ini (vs harga saat ini): '+E(evT):'')+'</div>'
+    +(R.alerts.length?'<div style="margin-top:6px;font-size:12px;line-height:1.5">'+R.alerts.slice(-10).reverse().map(a=>'<div><span class="ex-mut">'+new Date(a.ts).toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta"})+'</span> '+E(a.msg)+'</div>').join("")+'</div>':'')+'</div>';
+}
+X.act("rtRpList",()=>{ rpList(); });
+X.act("rtRpListX",()=>{ RT.rpDays=null; dyn(); });
+X.act("rtRpPlay",()=>{ rpSet(RT.replay.speed); dyn(); });
+X.act("rtRpPause",()=>{ rpSet(0); dyn(); });
+X.act("rtRpSp",()=>{ const R=RT.replay, S=[10,30,120,600]; R.speed=S[(S.indexOf(R.speed)+1)%S.length]; if(RPL.sp>0) rpSet(R.speed); dyn(); });
+X.act("rtRpBack",()=>{ rpSeek(Date.now()-15*60000); dyn(); });
+X.act("rtRpFwd",()=>{ rpSeek(Date.now()+15*60000); dyn(); });
+X.act("rtRpExit",()=>{ location.reload(); });
+/* ---------- Jurnal posisi: statistik posisi 📌 (R = (keluar − entri) / (entri − SL)) ---------- */
+const AI_SYS_JRN="Kamu mentor trading saham BEI. Kamu menerima jurnal posisi dalam CSV: R = untung/rugi dalam kelipatan risiko = (keluar - entri) / (entri - SL). Beri review ringkas berbahasa Indonesia: (1) ringkasan performa (win rate, rata² R, profit factor) dan apakah jumlah sampel cukup untuk disimpulkan; (2) pola yang terlihat (mis. SL sering kena, ukuran rugi vs untung, saham yang berulang rugi); (3) tiga saran konkret dan terukur untuk minggu depan; (4) peringatan bila sampel kecil. Jangan mengarang data. Ini bukan nasihat investasi.";
+function jrnRows(){
+  const rows=[];
+  POS.forEach(q=>{ if(!(q.en>0&&q.sl>0&&q.en>q.sl)) return; const risk=q.en-q.sl;
+    if(q.cl){ if(q.px>0) rows.push({tk:q.tk,ts:q.ts,en:q.en,sl:q.sl,px:q.px,st:String(q.cl),r:(q.px-q.en)/risk,closed:true}); }
+    else { const l=posPxOf(q).l; if(l>0) rows.push({tk:q.tk,ts:q.ts,en:q.en,sl:q.sl,px:l,st:"OPEN",r:(l-q.en)/risk,closed:false}); } });
+  return rows.sort((a,b)=>b.ts-a.ts);
+}
+function jrnStats(rows){
+  const c=rows.filter(r=>r.closed), w=c.filter(r=>r.r>0), l=c.filter(r=>r.r<=0), sw=w.reduce((t,r)=>t+r.r,0), sl=-l.reduce((t,r)=>t+r.r,0), by={};
+  c.forEach(r=>{ by[r.st]=(by[r.st]||0)+1; });
+  return {n:c.length,win:c.length?w.length/c.length*100:0,avgR:c.length?c.reduce((t,r)=>t+r.r,0)/c.length:0,avgW:w.length?sw/w.length:0,avgL:l.length?-sl/l.length:0,pf:sl>0?sw/sl:(sw>0?Infinity:0),
+    best:c.length?Math.max(...c.map(r=>r.r)):0,worst:c.length?Math.min(...c.map(r=>r.r)):0,open:rows.filter(r=>!r.closed).length,by};
+}
+const fR=r=>(r>=0?"+":"")+r.toFixed(2)+"R";
+function jrnSnapshot(){
+  const rows=jrnRows(), S=jrnStats(rows), out=["Ringkasan: "+S.n+" posisi ditutup, win rate "+S.win.toFixed(0)+"%, rata² R "+fR(S.avgR)+", rata² untung "+fR(S.avgW)+", rata² rugi "+fR(S.avgL)+", profit factor "+(S.pf===Infinity?"tak hingga":S.pf.toFixed(2))+", terbaik "+fR(S.best)+", terburuk "+fR(S.worst)+"; "+S.open+" posisi masih terbuka","","kode,tanggal,entri,SL,keluar_atau_harga_kini,status,R"];
+  rows.slice(0,60).forEach(r=>out.push([r.tk,new Date(r.ts+7*3600000).toISOString().slice(0,10),r.en,r.sl,r.px,r.st,r.r.toFixed(2)].join(",")));
+  return out.join("\n");
+}
+X.act("rtJrnAi",()=>{ X.toast("🤖 Mereview jurnal posisi…","up"); aiRun({kind:"journal"}).catch(e=>X.toast("Analisa AI error: "+(e&&e.message||e),"down")); });
+/* ---------- Jenis broker (asing/lokal/pemerintah) dari buyer_type/seller_type Stockbit; kosong bila Stockbit mengirim UNSPECIFIED ---------- */
+function btRaw(){
+  const m=new Map(), own=X.ownTickers(), out=[]; let typed=0;
+  winEach(Date.now()-CFG.accWin*60000,x=>{
+    if(CFG.minLot>0&&x.lot<CFG.minLot) return; const v=x.px*x.lot*100; let a=m.get(x.tk); if(!a){ a={tk:x.tk,bF:0,bL:0,bG:0,sF:0,sL:0,sG:0,tb:0,ts:0}; m.set(x.tk,a); }
+    if(x.bt&&x.bt!=="?"){ a["b"+x.bt]+=v; a.tb+=v; typed++; } if(x.sp&&x.sp!=="?"){ a["s"+x.sp]+=v; a.ts+=v; typed++; }
+  });
+  m.forEach(a=>{ if(a.tb+a.ts<=0||!okTk(a.tk,1e9,own)) return; out.push({tk:a.tk,nF:a.bF-a.sF,nL:a.bL-a.sL,nG:a.bG-a.sG,bFp:a.tb>0?a.bF/a.tb*100:null,sFp:a.ts>0?a.sF/a.ts*100:null,tot:a.tb+a.ts,dom:(()=>{ const k=[["Asing",a.bF-a.sF],["Lokal",a.bL-a.sL],["Pemerintah",a.bG-a.sG]].sort((p,q)=>Math.abs(q[1])-Math.abs(p[1]))[0]; return k[1]===0?"":k[0]+(k[1]>0?" beli":" jual"); })()}); });
+  return out.sort((p,q)=>q.tot-p.tot).slice(0,40);
+}
+/* ---------- Profil broker lintas hari: broker yang konsisten membeli saham yang sama (top-3 pembeli harian dari running_trade_daily) ---------- */
+function bhMap(){
+  if(RT.bhMap) return RT.bhMap; const m=new Map();
+  (RT.bhRows||[]).forEach(r=>{ if(!Array.isArray(r.top_buy)) return; const o=new Map();
+    r.top_buy.forEach(e=>{ const c=Array.isArray(e)?e[0]:(e&&(e.c||e.broker)), v=Array.isArray(e)?+e[1]:+(e&&(e.v||e.value)); if(c) o.set(String(c),v||0); });
+    let d=m.get(r.ticker); if(!d){ d=new Map(); m.set(r.ticker,d); } d.set(r.trade_date,o); });
+  RT.bhMap=m; return m;
+}
+function bhList(){
+  const out=[], M=bhMap(), today=RT.cumDay; if(!M.size||!today) return out; const own=X.ownTickers();
+  RT.cum.forEach(a=>{
+    if(!a.bb||!a.bb.size||!okTk(a.tk,1e9,own)) return; const hist=M.get(a.tk); if(!hist) return;
+    const days=Array.from(hist.keys()).filter(d=>d<today).sort().reverse();
+    topN(a.bb,3).forEach(([br,v])=>{
+      if(v<thr(a.tk,CFG.bigJt)) return;
+      let n=1,sum=v; for(const d of days){ const o=hist.get(d); if(o&&o.has(br)){ n++; sum+=o.get(br); } else break; }
+      if(n>=2) out.push({tk:a.tk,br,n,v,net:v-((a.bs&&a.bs.get(br))||0),sum});
+    });
+  });
+  return out.sort((p,q)=>q.n-p.n||q.v-p.v).slice(0,40);
+}
+async function bhLoad(){
+  if(RT.bhBusy||!cloudOk()) return; RT.bhBusy=true;
+  try{ const from=new Date(Date.now()-10*86400000).toISOString().slice(0,10); RT.bhRows=await supaGet(`select=trade_date,ticker,top_buy&trade_date=gte.${from}&order=trade_date.desc,ticker.asc`); RT.bhMap=null; RT.bhErr=""; }
+  catch(e){ RT.bhErr=String(e&&e.message||e).slice(0,120); } finally{ RT.bhBusy=false; }
+}
+function bhTick(){ if(RPL||!RT.on||!cloudOk()) return; const now=Date.now(); if(!RT.bhAt||now-RT.bhAt>3600000){ RT.bhAt=now; bhLoad().catch(()=>{}); } }
+setInterval(bhTick,60000);
 /* ---------- Analisa AI: Claude / Gemini langsung dari browser, atau lewat Edge Function ai-proxy (kunci di server) ---------- */
 RT.cov=RT.cov||{got:0,miss:0,prevMax:0,d:0};
 if(["gemini-2.5-flash","gemini-2.0-flash","gemini-1.5-flash"].indexOf(LS("rt_ai_gmodel",""))>=0) SV("rt_ai_gmodel","gemini-3.5-flash-lite");   // model lama sudah tidak tersedia untuk pengguna baru
 RT.ai={busy:false,err:"",prov:LS("rt_ai_by","")||"",text:LS("rt_ai_text","")||"",ts:LS("rt_ai_ts",0)||0,scope:LS("rt_ai_scope","")||"",picks:LS("rt_ai_picks",[])||[]};
-const AI_SYS="Kamu analis saham intraday/swing Bursa Efek Indonesia. Kamu menerima ringkasan tabel Running Trade (tape) dalam CSV: nilai dalam Rupiah, volume dalam lot (1 lot = 100 lembar). Jawab dalam Bahasa Indonesia, ringkas dan berbasis data yang diberikan saja; jangan mengarang angka yang tidak ada. Struktur jawaban: (1) Kesimpulan pasar 2-3 kalimat; (2) 3-5 saham paling menarik dengan alasan konkret (nilai/lot beli, rasio beli, HAKA, konfluensi, broker, order besar dipecah) beserta risiko/kelemahannya; (3) saham yang perlu dihindari atau berpotensi distribusi; (4) catatan kualitas data (mis. sampel sedikit, cakupan rendah). Sebutkan bila data tidak cukup. Ini analisa data, bukan nasihat investasi. Akhiri jawaban dengan SATU baris terakhir persis berformat `PILIHAN: KODE1, KODE2` (maks 5 kode saham 4 huruf yang ada di data dan layak dipantau; tulis `PILIHAN: -` bila tidak ada).";
+const AI_SYS="Kamu analis saham intraday/swing Bursa Efek Indonesia. Kamu menerima ringkasan tabel Running Trade (tape) dalam CSV: nilai dalam Rupiah, volume dalam lot (1 lot = 100 lembar). Jawab dalam Bahasa Indonesia, ringkas dan berbasis data yang diberikan saja; jangan mengarang angka yang tidak ada. Struktur jawaban: (1) Kesimpulan pasar 2-3 kalimat; (2) 3-5 saham paling menarik dengan alasan konkret (nilai/lot beli, rasio beli, HAKA, konfluensi, broker, order besar dipecah, komposisi kelompok lot besar vs kecil) beserta risiko/kelemahannya; (3) saham yang perlu dihindari atau berpotensi distribusi; (4) catatan kualitas data (mis. sampel sedikit, cakupan rendah). Sebutkan bila data tidak cukup. Ini analisa data, bukan nasihat investasi. Akhiri jawaban dengan SATU baris terakhir persis berformat `PILIHAN: KODE1, KODE2` (maks 5 kode saham 4 huruf yang ada di data dan layak dipantau; tulis `PILIHAN: -` bila tidak ada).";
 const AIF=[["rtai-key","rt_ai_key","t",""],["rtai-gkey","rt_ai_gkey","t",""],["rtai-model","rt_ai_model","t","claude-sonnet-5-5"],["rtai-gmodel","rt_ai_gmodel","t","gemini-3.5-flash-lite"],["rtai-prov","rt_ai_prov","t","anthropic"],["rtai-px","rt_ai_px","c",false],["rtai-auto","rt_ai_auto","c",false],["rtai-tg","rt_ai_tg","c",false],["rtai-min","rt_ai_min","n",30]];
 function aiSave(){ AIF.forEach(([id,k,ty,d])=>{ const e=document.getElementById(id); if(!e) return; if(ty==="c") SV(k,!!e.checked); else if(ty==="n") SV(k,Math.max(10,+e.value||d)); else SV(k,e.value.trim()||d); }); }
 document.addEventListener("change",e=>{ const t=e.target; if(t&&t.id&&String(t.id).indexOf("rtai-")===0) aiSave(); });
 const aiProxyUrl=()=>typeof SUPABASE_URL!=="undefined"&&SUPABASE_URL?String(SUPABASE_URL).replace(/\/rest\/v1\/?$/,"")+"/functions/v1/ai-proxy":"";
-function tkBrief(tk){            // ringkasan satu saham langsung dari tape (tidak bergantung pada tabel yang sedang tampil)
+function tkBrief(tk){ if(RPL&&!RT.trades.length) return "";            // ringkasan satu saham langsung dari tape (tidak bergantung pada tabel yang sedang tampil)
   const from=Date.now()-CFG.accWin*60000; let bv=0,sv=0,nb=0,ns=0,mx=0,hi=0,lo=1e12,first=0,last=0; const bB=new Map(), sB=new Map();
   for(const x of RT.trades){ if(x.tk!==tk||x.ts<from) continue; const v=x.px*x.lot*100; if(!first) first=x.px; last=x.px; if(x.px>hi) hi=x.px; if(x.px<lo) lo=x.px; if(x.lot>mx) mx=x.lot;
     if(x.side==="B"){ bv+=v; nb++; if(x.buyer) bB.set(x.buyer,(bB.get(x.buyer)||0)+v); } else { sv+=v; ns++; if(x.seller) sB.set(x.seller,(sB.get(x.seller)||0)+v); } }
@@ -2556,37 +2765,37 @@ function aiSnapshot(focus){
 }
 async function aiRun(arg){
   if(RT.ai.busy) return;
-  const auto=!!(arg&&arg.auto), forced=typeof arg==="string"?arg.toUpperCase():"";
+  const auto=!!(arg&&arg.auto), jr=!!(arg&&arg.kind==="journal"), forced=typeof arg==="string"?arg.toUpperCase():"";
   if(!auto) aiSave();
   const px=!!LS("rt_ai_px",false), pxUrl=aiProxyUrl(), prov=LS("rt_ai_prov","")==="gemini"?"gemini":"anthropic", gem=prov==="gemini";
   const key=(LS(gem?"rt_ai_gkey":"rt_ai_key","")||"").trim(), model=(LS(gem?"rt_ai_gmodel":"rt_ai_model","")||(gem?"gemini-3.5-flash-lite":"claude-sonnet-5-5")).trim();
   const say=m=>{ if(!auto) X.toast(m,"down"); };
   if(px&&!pxUrl){ say("Mode server butuh Supabase yang terhubung"); return; }
   if(!px&&!key){ say("Isi API key "+(gem?"Gemini":"Anthropic")+" dulu (panel Alat), atau centang \"Lewat server\""); return; }
-  if(!Object.keys(RT.tblData).length&&!forced){ say("Belum ada tabel — tekan ▶ Mulai dulu"); return; }
-  const focus=auto?"":(forced||(RT.sel?String(RT.sel).toUpperCase():""));
+  if(!Object.keys(RT.tblData).length&&!forced&&!jr){ say("Belum ada tabel — tekan ▶ Mulai dulu"); return; }
+  const focus=(auto||jr)?"":(forced||(RT.sel?String(RT.sel).toUpperCase():""));
   if(focus&&!tkBrief(focus)&&!forced&&!Object.keys(RT.tblData).length){ say("Belum ada transaksi untuk "+focus); return; }
   const ask=focus?"Analisa saham "+focus+" dari data berikut: apakah ada tanda akumulasi/distribusi, kekuatan beli, order besar dipecah, dan level risiko yang terlihat?\n\n":"Analisa kondisi tape berikut dan pilih saham yang paling layak dipantau.\n\n";
-  const prompt=ask+aiSnapshot(focus);
-  RT.ai.busy=true; RT.ai.err=""; RT.ai.scope=focus;
+  const prompt=jr?"Review jurnal posisi berikut:\n\n"+jrnSnapshot():ask+aiSnapshot(focus), SYS=jr?AI_SYS_JRN:AI_SYS;
+  RT.ai.busy=true; RT.ai.err=""; RT.ai.scope=jr?"jurnal posisi":focus;
   if(!auto){ dyn(); X.toast("🤖 Mengirim data ke "+(px?"server":(gem?"Gemini":"Claude"))+"… tunggu beberapa detik","up"); setTimeout(()=>{ const c=document.getElementById("rtAiCard"); if(c) c.scrollIntoView({block:"center",behavior:"smooth"}); },80); }
   try{
     let r,j,txt;
     if(px){
-      r=await fetch(pxUrl,{method:"POST",headers:{...getSupaHeaders(),"content-type":"application/json"},body:JSON.stringify({provider:prov,model,system:AI_SYS,prompt})});
+      r=await fetch(pxUrl,{method:"POST",headers:{...getSupaHeaders(),"content-type":"application/json"},body:JSON.stringify({provider:prov,model,system:SYS,prompt})});
       j=await r.json().catch(()=>({}));
       if(!r.ok||j.error) throw new Error((j&&j.error)||("HTTP "+r.status+" — Edge Function ai-proxy sudah di-deploy?"));
       txt=String(j.text||"").trim();
     } else if(gem){
       r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":key},
-        body:JSON.stringify({systemInstruction:{parts:[{text:AI_SYS}]},contents:[{role:"user",parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:2500,temperature:0.4}})});
+        body:JSON.stringify({systemInstruction:{parts:[{text:SYS}]},contents:[{role:"user",parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:2500,temperature:0.4}})});
       j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error((j&&j.error&&j.error.message)||("HTTP "+r.status));
       const c=j.candidates&&j.candidates[0]; txt=c&&c.content&&c.content.parts?c.content.parts.map(x=>x.text||"").join("\n").trim():"";
       if(!txt&&j.promptFeedback&&j.promptFeedback.blockReason) throw new Error("Diblokir Gemini: "+j.promptFeedback.blockReason);
     } else {
       r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
-        body:JSON.stringify({model,max_tokens:1500,system:AI_SYS,messages:[{role:"user",content:prompt}]})});
+        body:JSON.stringify({model,max_tokens:1500,system:SYS,messages:[{role:"user",content:prompt}]})});
       j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error((j&&j.error&&j.error.message)||("HTTP "+r.status));
       txt=(j.content||[]).map(c=>c.text||"").join("\n").trim();
@@ -2596,11 +2805,11 @@ async function aiRun(arg){
     let picks=[]; const pm=txt.match(/^\s*PILIHAN\s*:\s*(.+)$/mi);
     if(pm){ picks=(pm[1].toUpperCase().match(/\b[A-Z]{4}\b/g)||[]).filter((t,i,a)=>a.indexOf(t)===i&&RT.last[t]>0).slice(0,5); txt=txt.replace(pm[0],"").trim(); }
     RT.ai.text=txt; RT.ai.ts=Date.now(); RT.ai.picks=picks; RT.ai.prov=(px?"server · ":"")+(gem?"Gemini ":"Claude ")+model;
-    SV("rt_ai_text",txt); SV("rt_ai_ts",RT.ai.ts); SV("rt_ai_scope",focus); SV("rt_ai_by",RT.ai.prov); SV("rt_ai_picks",picks);
+    SV("rt_ai_text",txt); SV("rt_ai_ts",RT.ai.ts); SV("rt_ai_scope",RT.ai.scope); SV("rt_ai_by",RT.ai.prov); SV("rt_ai_picks",picks);
     picks.forEach(tk=>{ if(!sigs().some(g=>g.ty==="I"&&g.tk===tk&&Date.now()-g.ts<1800000)) rec("I",tk,RT.last[tk],"AI "+(gem?"Gemini":"Claude")); });
-    if(LS("rt_ai_tg",false)&&typeof sendTelegramDirect==="function"){
+    if(!RPL&&LS("rt_ai_tg",false)&&typeof sendTelegramDirect==="function"){
       try{ const hm=new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});
-        const body="<b>🤖 Analisa AI Running Trade</b> · "+hm+(focus?" · "+E(focus):" · seluruh pasar")+(picks.length?"\n<b>Pilihan:</b> "+picks.join(", "):"")+"\n\n"+E(txt).slice(0,3300)+"\n\n<i>Analisa data, bukan nasihat investasi.</i>";
+        const body="<b>🤖 Analisa AI Running Trade</b> · "+hm+(jr?" · jurnal posisi":focus?" · "+E(focus):" · seluruh pasar")+(picks.length?"\n<b>Pilihan:</b> "+picks.join(", "):"")+"\n\n"+E(txt).slice(0,3300)+"\n\n<i>Analisa data, bukan nasihat investasi.</i>";
         const tr=await sendTelegramDirect(body); if(!auto) X.toast(tr&&tr.ok?"Hasil AI terkirim ke Telegram":"Telegram gagal: "+((tr&&tr.error)||"tidak diketahui"),tr&&tr.ok?"up":"down");
       }catch(e){ if(!auto) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); }
     }
@@ -2614,7 +2823,7 @@ function aiHtml(){
   return '<div class="ex-card" id="rtAiCard"><h3>🤖 Analisa AI <button class="ex-btn" data-act="rtAiRun" style="float:right"'+(a.busy?" disabled":"")+'>🔄 Analisa ulang</button></h3>'+body+'</div>';
 }
 X.act("rtAiRun",()=>{ X.toast("🤖 Tombol Analisa AI ditekan…","up"); aiRun().catch(e=>{ console.error("[AI]",e); X.toast("Analisa AI error: "+(e&&e.message||e),"down"); }); });
-function aiTick(){              // analisa otomatis berkala: hanya hari bursa 09:05–15:50 WIB, saat merekam; tab Running Trade harus terbuka (tabel diambil dari tampilan)
+function aiTick(){ if(RPL) return;              // analisa otomatis berkala: hanya hari bursa 09:05–15:50 WIB, saat merekam; tab Running Trade harus terbuka (tabel diambil dari tampilan)
   if(!LS("rt_ai_auto",false)||RT.ai.busy||!RT.on||RT.st.open===false||RT.trades.length<50) return;
   const w=new Date(Date.now()+7*3600000), dow=w.getUTCDay(), hm=w.getUTCHours()*60+w.getUTCMinutes();
   if(dow===0||dow===6||hm<545||hm>=950) return;
@@ -2630,7 +2839,7 @@ function eodBuild(){
   L.forEach(g=>{
     const c=RT.last[g.tk]; if(!(c>0)||!(g.px>0)){ noClose++; return; }
     const ret=(c-g.px)/g.px*100, rel=(g.mv===2&&typeof g.m0==="number"&&typeof mkNow==="number")?ret-(mkNow-g.m0):null;
-    rows.push({ty:g.ty,tk:g.tk,ret,rel,px:g.px,c,o:g.o});
+    rows.push({ty:g.ty,tk:g.tk,ret,rel,px:g.px,c,o:g.o,rg:g.rg?1:0});
   });
   const st=a=>({n:a.length,win:a.length?a.filter(r=>r.ret>0).length/a.length*100:0,avg:a.length?a.reduce((t,r)=>t+r.ret,0)/a.length:0});
   const by={}; rows.forEach(r=>{ (by[r.ty]=by[r.ty]||[]).push(r); });
@@ -2645,6 +2854,7 @@ function eodText(R){
   if(!R.rows.length) return t+"Tidak ada sinyal yang bisa dinilai hari ini"+(R.noClose?" ("+R.noClose+" sinyal tanpa harga penutup).":".");
   t+="Dinilai "+R.rows.length+" sinyal (satu per jenis × saham) terhadap harga transaksi terakhir hari ini: menang <b>"+R.all.win.toFixed(0)+"%</b>, rata² <b>"+pc(R.all.avg)+"</b>"+(R.alpha!=null?", vs pasar "+pc(R.alpha):"")+".\n";
   R.by.forEach(b=>{ t+="\n"+nm(b.ty)+": "+b.n+" sinyal · menang "+b.win.toFixed(0)+"% · rata² "+pc(b.avg); });
+  { const w=R.rows.filter(r=>r.rg), n=R.rows.filter(r=>!r.rg); if(w.length>=3&&n.length>=3){ const f=a=>Math.round(a.filter(r=>r.ret>0).length/a.length*100)+"% menang, rata² "+pc(a.reduce((q,r)=>q+r.ret,0)/a.length); t+="\n\n🌧 Saat pasar melemah: "+w.length+" sinyal, "+f(w)+" · pasar normal: "+n.length+" sinyal, "+f(n); } }
   if(R.ai.length) t+="\n\n🤖 <b>Pilihan AI:</b> "+R.ai.map(r=>E(r.tk)+" "+pc(r.ret)).join(", ");
   t+="\n\n🏆 Terbaik: "+R.best.map(r=>E(r.tk)+" ("+nm(r.ty)+") "+pc(r.ret)).join(", ");
   t+="\n⚠️ Terburuk: "+R.worst.map(r=>E(r.tk)+" ("+nm(r.ty)+") "+pc(r.ret)).join(", ");
@@ -2655,7 +2865,7 @@ async function eodRun(send,manual){
   const R=eodBuild(); RT.eod={ts:Date.now(),text:eodText(R),R}; dyn();
   if(send&&typeof sendTelegramDirect==="function"){ try{ const r=await sendTelegramDirect(RT.eod.text); if(manual) X.toast(r&&r.ok?"Evaluasi terkirim ke Telegram":"Telegram gagal: "+((r&&r.error)||"tidak diketahui"),r&&r.ok?"up":"down"); }catch(e){ if(manual) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); } }
 }
-function eodTick(){              // sekali per hari bursa setelah 16:00 WIB (juga menyusul bila halaman baru dibuka sore hari)
+function eodTick(){ if(RPL) return;              // sekali per hari bursa setelah 16:00 WIB (juga menyusul bila halaman baru dibuka sore hari)
   if(!LS("rt_eod",true)) return;
   const w=new Date(Date.now()+7*3600000), dow=w.getUTCDay(), hm=w.getUTCHours()*60+w.getUTCMinutes(), day=w.toISOString().slice(0,10);
   if(dow===0||dow===6||hm<960||LS("rt_eod_day","")===day||RT.trades.length<30) return;
@@ -2669,7 +2879,7 @@ function eodHtml(){
 X.act("rtEod",()=>{ eodRun(false,true).catch(err=>X.toast("Evaluasi error: "+(err&&err.message||err),"down")); });
 X.act("rtEodSend",()=>{ eodRun(true,true).catch(err=>X.toast("Evaluasi error: "+(err&&err.message||err),"down")); });
 X.act("rtEodX",()=>{ RT.eod=null; dyn(); });
-document.addEventListener("change",e=>{ const t=e.target; if(!t||!t.id) return; if(t.id==="rtx-eod") SV("rt_eod",!!t.checked); if(t.id==="rtx-cross"){ CFG.dropCross=!!t.checked; SV("rt_cfg",CFG); } });
+document.addEventListener("change",e=>{ const t=e.target; if(!t||!t.id) return; if(t.id==="rtx-eod") SV("rt_eod",!!t.checked); if(t.id==="rtx-cross"){ CFG.dropCross=!!t.checked; SV("rt_cfg",CFG); } if(t.id==="rtx-pola"){ CFG.polaAlert=!!t.checked; SV("rt_cfg",CFG); } if(t.id==="rtx-rg"){ CFG.rgMode=t.value; SV("rt_cfg",CFG); } if(t.id==="rtx-rgt"){ CFG.rgThr=Math.max(0.3,+t.value||1); SV("rt_cfg",CFG); } });
 /* ---------- Cek kesehatan data: diagnostik berbahasa biasa ---------- */
 function healthRun(){
   const s=RT.st, it=[], add=(lv,t)=>it.push({lv,t}), now=Date.now();
@@ -2692,6 +2902,9 @@ function healthRun(){
   else add("warn","Cakupan data belum bisa dihitung (tunggu ±1 menit saat pasar ramai)");
   if(s.trades>200){ const bp=(s.brk||0)/s.trades*100; add(bp<5?"warn":"ok","Transaksi bertanda broker ±"+bp.toFixed(0)+"%"+(bp<5?" (wajar untuk transaksi kecil; broker lengkap hanya pada sebagian)":"")); }
   const dp=(s.dup||0)/Math.max(1,s.trades+(s.dup||0))*100; if(s.dup>50) add(dp>40?"warn":"ok","Duplikat terbuang "+fpx(s.dup)+" ("+dp.toFixed(0)+"%)");
+  if(RT.bhErr) add("warn","Profil broker lintas hari gagal dimuat: "+RT.bhErr);
+  if(s.btypes&&Object.keys(s.btypes).length) add("ok","Jenis broker dari Stockbit: "+Object.entries(s.btypes).map(([k,v])=>k.replace("BROKER_TYPE_","")+" "+fpx(v)).join(", ")+(Object.keys(s.btypes).every(k=>/UNSPEC/.test(k))?" — belum terisi, tabel Jenis broker kosong":""));
+  if(rgBad()) add("warn","Pasar sedang melemah ("+mkIdx().toFixed(1)+"%) — alert beli "+(CFG.rgMode==="redam"?"diredam":"diberi tanda")+(s.rgMuted?" (diredam "+s.rgMuted+"×)":""));
   if(s.cross>0) add("ok","Transaksi silang broker diabaikan: "+fpx(s.cross)+" ("+fv(s.crossV||0)+")");
   if(RT.gapFeedAt&&now-RT.gapFeedAt<60000) add("warn","Feed pasar sempat terpotong (terlalu ramai) dalam 1 menit terakhir");
   if(CFG.ws&&s.frames>0&&!s.parsed&&s.rest>0) add("ok","WebSocket hanya mengirim frame biner (tidak terbaca) — wajar, REST yang dipakai");
@@ -2811,6 +3024,7 @@ document.addEventListener("click",e=>{
   n=c("[data-rt-colall]"); if(n){ RT.hide[n.getAttribute("data-rt-colall")]=[]; SV("rt_cols",RT.hide); colPanel(); dyn(); return; }
   n=c("[data-rt-colcompact]"); if(n){ RT.hide.rtbs=["% Sell","Lot buy","Lot sell","Net lot","% Lot buy","Trx buy","Trx sell"]; SV("rt_cols",RT.hide); colPanel(); dyn(); return; }
   n=c("[data-rt-full]"); if(n){ scClose(); openFull(n.getAttribute("data-rt-full")); return; }
+  n=c("[data-rp-day]"); if(n){ rpOpen(n.getAttribute("data-rp-day")).catch(e=>X.toast("Replay error: "+(e&&e.message||e),"down")); return; }
   n=c("[data-rt-ai]"); if(n){ aiRun(n.getAttribute("data-rt-ai")).catch(e=>X.toast("Analisa AI error: "+(e&&e.message||e),"down")); return; }
   n=c("[data-rt-tk]"); if(n){ pickTk(n.getAttribute("data-rt-tk")); return; }
   n=c("[data-rt-fol]"); if(n){ followTk(n.getAttribute("data-rt-fol")); return; }
@@ -2842,11 +3056,12 @@ document.addEventListener("change",e=>{
 loadTrades(); idbRestore();
 window.addEventListener("pagehide",saveTrades);
 setInterval(()=>{ saveTrades(); idbSave(); },15000);
-if(window.__RT_TEST) window.__RT_TEST.api={RT,CFG,ingest,eodBuild,eodText,splitRaw,aiSnapshot,healthRun,rec,sigs,trimSet};
+if(window.__RT_TEST) window.__RT_TEST.api={dynRender:dyn,now:()=>Date.now(),RT,CFG,ingest,repeatRaw,compRaw,btRaw,bhList,bhLoad,jrnRows,jrnStats,rpStart,rpSeek,rpSet,replayTick,rpFeed,rgBad,fire,alerts,POS,eodBuild,eodText,splitRaw,aiSnapshot,healthRun,rec,sigs,trimSet};
 X.addTab("rt","⚡ Running Trade",view,dyn);
 setInterval(()=>{
   try{
-    persTick(); alerts(); evalSigs(); digestTick(); tokenTick(); cloudTick(); bdTick().catch(()=>{}); dailyTick().catch(()=>{}); prevTick().catch(()=>{}); qsTick().catch(()=>{});
+    if(RPL){ replayTick(); alerts(); }
+    else { persTick(); alerts(); evalSigs(); digestTick(); tokenTick(); cloudTick(); bdTick().catch(()=>{}); dailyTick().catch(()=>{}); prevTick().catch(()=>{}); qsTick().catch(()=>{}); }
     const pg=document.getElementById("exPage");
     let hv=false; try{ hv=!!(CFG.hoverPause&&document.querySelector("#rtDyn .ex-wrap:hover")); }catch(e){}
     if(pg&&pg.classList.contains("on")&&X.current()==="rt"&&!RT.frozen&&!hv) dyn();
