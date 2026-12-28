@@ -18,7 +18,7 @@ function load(){
   vm.runInContext(fs.readFileSync(path.join(root,"rt-core.js"),"utf8"),ctx,{filename:"rt-core.js"});
   vm.runInContext("window.RTCore=typeof RTCore!=='undefined'?RTCore:window.RTCore",ctx);
   vm.runInContext(fs.readFileSync(path.join(root,"running-trade.js"),"utf8"),ctx,{filename:"running-trade.js"});
-  const api=win.__RT_TEST.api; api.getHtml=()=>(win.__el?win.__el.innerHTML:""); api.getView=()=>win.__view(); return api;
+  const api=win.__RT_TEST.api; api.X=X; api.getHtml=()=>(win.__el?win.__el.innerHTML:""); api.getView=()=>win.__view(); return api;
 }
 // baris REST persis seperti dari Stockbit (id selalu "0")
 const row=(o)=>Object.assign({id:"0",time:"10:00:01",action:"buy",code:"BBCA",price:"9,000",change:"+1.00%",lot:"10",is_broker_exists:false,buyer:"",seller:"",
@@ -142,5 +142,53 @@ t("render dyn(): kartu baru muncul di mode Lengkap dan tidak error", ()=>{
   RT.view="lengkap"; A.dynRender(); const h=A.getHtml();
   ["Komposisi akumulasi beli vs jual","Jenis broker","Broker konsisten lintas hari","Jurnal posisi","Order besar dipecah"].forEach(x=>assert.ok(h.indexOf(x)>=0,"kartu hilang: "+x));
   assert.ok(h.indexOf("HHHH")>=0); RT.view="ringkas"; A.dynRender(); assert.ok(A.getHtml().indexOf("Komposisi akumulasi beli vs jual")<0);
+});
+const mk=(tk,ts,px,lot,side)=>({tk,px,lot,side,est:false,ts,buyer:null,seller:null,oid:null,bF:false,sF:false,k:null,src:"r"});
+t("backtest pola: sinyal muncul saat transisi ke akumulasi dan hasil +15/+30 mnt dibaca dari harga sesudahnya", ()=>{
+  const A=load(), {btPrep,btRun,btEval,polaP}=A, t0=Date.parse("2026-12-22T10:00:00+07:00"), rows=[];
+  for(let i=0;i<10;i++){ rows.push(mk("TTTT",t0+i*1000,1000,5,"B")); rows.push(mk("TTTT",t0+i*1000+500,1000,5,"S")); }     // fase seimbang: pola belum A (20 transaksi)
+  for(let i=0;i<6;i++) rows.push(mk("TTTT",t0+5*60000+i*1000,1000,500,"B"));                                                 // lot besar mulai membeli
+  for(let i=0;i<6;i++) rows.push(mk("TTTT",t0+5*60000+i*1000+500,1000,5,"S"));                                               // lot kecil menjual
+  for(let m=6;m<=40;m++) rows.push(mk("TTTT",t0+m*60000,m>=18?1050:1000,5,"B"));                                             // harga naik setelah ±12 menit
+  const pr=btPrep(rows.sort((a,b)=>a.ts-b.ts)), sg=btRun(pr,polaP());
+  assert.strictEqual(sg.length,1,"jumlah sinyal "+sg.length); assert.ok(sg[0].r15>4.9&&sg[0].r30>4.9,"r15="+sg[0].r15+" r30="+sg[0].r30);
+  const e=btEval([pr],polaP()); assert.strictEqual(e.n,1); assert.ok(e.s30.w===100);
+  const none=btEval([pr],{B:4,S:1,Bp:70,Sp:40}); assert.strictEqual(none.n,0,"tanpa lot ≥1000 tidak boleh ada sinyal");
+});
+t("batas pola dapat diubah: kelompok besar/kecil dan persen mengikuti pengaturan", ()=>{
+  const A=load(), {polaOf}=A; const g=[{bv:0,sv:900},{bv:0,sv:0},{bv:0,sv:0},{bv:2000,sv:500},{bv:0,sv:0}];
+  assert.strictEqual(polaOf(g,{S:1,B:3,Bp:60,Sp:45}).pola,"A");
+  assert.strictEqual(polaOf(g,{S:1,B:3,Bp:90,Sp:45}).pola,"","besar 80% < 90%");
+  assert.strictEqual(polaOf(g,{S:1,B:4,Bp:60,Sp:45}).pola,"","tak ada lot >=1000");
+});
+t("ringkasan pagi: hasil kemarin, broker konsisten, posisi terbuka", ()=>{
+  const A=load(), {RT,amData,amPlain,POS,X}=A, now=Date.now(), y=now-86400000;
+  X.SV("rt_sig",[{ty:"H",tk:"AAAA",ts:y,px:100,p30:103},{ty:"I",tk:"BBBB",ts:y,px:200,p30:196},{ty:"H",tk:"CCCC",ts:now,px:50,p30:51}]);
+  POS.push({tk:"DDDD",ts:y,en:500,sl:480,tp1:540,tp2:580});
+  const d=new Date(now+7*3600000-86400000*1).toISOString().slice(0,10), d2=new Date(now+7*3600000-86400000*2).toISOString().slice(0,10);
+  RT.bhRows=[{trade_date:d,ticker:"EEEE",top_buy:[["YP",5e8]]},{trade_date:d2,ticker:"EEEE",top_buy:[["YP",4e8]]}]; RT.bhMap=null;
+  const x=amData(); assert.strictEqual(x.all.n,2); assert.strictEqual(Math.round(x.all.win),50); assert.strictEqual(x.ai.length,1); assert.strictEqual(x.pos.length,1); assert.strictEqual(x.bh.length,1);
+  const t=amPlain(x); ["Kemarin","Pilihan AI","EEEE","YP","DDDD"].forEach(w=>assert.ok(t.indexOf(w)>=0,"hilang: "+w));
+});
+t("serapan: HAKI dominan tetapi harga bertahan = 🛡; HAKA dominan tetapi harga tak naik = 🧱; harga ikut bergerak = bukan serapan", ()=>{
+  const A=load(), {RT,ingest,absRaw,alerts,CFG,sigs}=A; global.__notes=[]; CFG.bigJt=1; CFG.rgMode="off"; CFG.absAlert=true; RT.on=true; const now=Date.now();
+  const tr=(n,tk,side,px,lot,k)=>ingest(row({trade_number:String(n),code:tk,action:side,price:String(px),lot:String(lot)}),"rest",now-300000+k*1000);
+  // UUUU: banyak jual agresif, harga turun sedikit lalu kembali naik (ditutup di atas tengah rentang)
+  for(let i=0;i<20;i++) tr(9600+i,"UUUU",i%5===0?"buy":"sell",i<10?1000:(i===10?996:1000),300,i);
+  // DDDD: banyak beli agresif tetapi harga tidak naik (ditutup di bawah tengah rentang)
+  for(let i=0;i<20;i++) tr(9700+i,"DDDX",i%5===0?"sell":"buy",i<10?1000:(i===10?1004:1000),300,i);
+  // MMMM: jual agresif dan harga memang jatuh -> bukan serapan
+  for(let i=0;i<20;i++) tr(9800+i,"MMMM",i%5===0?"buy":"sell",1000-i*5,300,i);
+  const L=absRaw(), u=L.find(x=>x.tk==="UUUU"), d=L.find(x=>x.tk==="DDDX"), m=L.find(x=>x.tk==="MMMM");
+  assert.ok(u&&u.kind==="U","UUUU harus 🛡: "+JSON.stringify(L)); assert.ok(d&&d.kind==="D","DDDX harus 🧱"); assert.ok(!m,"MMMM bukan serapan");
+  alerts();                                  // pertama: keadaan awal dicatat diam-diam
+  assert.ok(!global.__notes.some(x=>x.indexOf("🛡")===0||x.indexOf("🧱")===0));
+  A.RT.absAt=0; A.RT.flag={}; alerts();      // flag dihapus = seolah baru muncul
+  assert.ok(global.__notes.some(x=>x.indexOf("🛡 UUUU")===0)); assert.ok(global.__notes.some(x=>x.indexOf("🧱 DDDX")===0));
+  assert.ok(sigs().some(g=>g.ty==="S"&&g.tk==="UUUU")); assert.ok(!sigs().some(g=>g.ty==="S"&&g.tk==="DDDX"),"🧱 tidak dicatat sebagai sinyal beli");
+});
+t("render: kartu serapan dan panduan fitur tampil", ()=>{
+  const A=load(), {RT}=A; RT.view="lengkap"; RT.guide=true; A.dynRender(); const h=A.getHtml();
+  ["Serapan — agresor dominan","Panduan fitur","Replay tape","Jurnal posisi"].forEach(x=>assert.ok(h.indexOf(x)>=0,"hilang: "+x));
 });
 console.log("\n"+pass+" tes lulus"+(process.exitCode?" — ADA YANG GAGAL":""));
