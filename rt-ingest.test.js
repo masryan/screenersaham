@@ -2,17 +2,17 @@
 // Memuat file asli di dalam vm dengan stub browser; tidak butuh paket tambahan.
 const fs=require("fs"), vm=require("vm"), path=require("path"), assert=require("assert");
 const root=path.join(__dirname,"..");
-function load(){
+function load(o){
   const store={}, noop=()=>{}, fnProxy=()=>new Proxy(function(){},{get:(t,k)=>k===Symbol.toPrimitive?()=>"":fnProxy(),apply:()=>fnProxy()});
   const X=new Proxy({
     E:s=>String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"),
     LS:(k,d)=>k in store?JSON.parse(store[k]):d, SV:(k,v)=>{ store[k]=JSON.stringify(v); },
-    ownTickers:()=>new Set(), toast:noop, notify:(m)=>{ (global.__notes=global.__notes||[]).push(m); }, act:noop, addTab:(id,t,v)=>{ win.__view=v; }, current:()=>"x", repaint:noop, onChange:noop, onInput:noop,
+    ownTickers:()=>new Set(), toast:noop, notify:(m,f)=>{ (global.__notes=global.__notes||[]).push(m); (global.__tgflags=global.__tgflags||[]).push(f); }, act:noop, addTab:(id,t,v)=>{ win.__view=v; }, current:()=>"x", repaint:noop, onChange:noop, onInput:noop,
   },{get:(t,k)=>k in t?t[k]:noop});
   const win={Date,ExtrasAPI:X,addEventListener:noop,__RT_TEST:{},setInterval:()=>0};
   const doc={addEventListener:noop,getElementById:(id)=>id==="rtDyn"?(win.__el=win.__el||{innerHTML:"",scrollTop:0,scrollLeft:0,querySelector:()=>null,querySelectorAll:()=>[],getAttribute:()=>null,style:{},classList:{add:noop,remove:noop,contains:()=>false},addEventListener:noop}):null,querySelector:()=>null,querySelectorAll:()=>[],currentScript:null,createElement:()=>({style:{},setAttribute:noop,appendChild:noop,classList:{add:noop,remove:noop}}),head:{appendChild:noop},body:{appendChild:noop},documentElement:{style:{}}};
-  const ctx=vm.createContext({window:win,document:doc,console,setInterval:()=>0,setTimeout:()=>0,clearTimeout:noop,Date,Math,JSON,Intl,Map,Set,
-    localStorage:{getItem:()=>null,setItem:noop},navigator:{},location:{hash:""},fetch:()=>Promise.reject(new Error("no net")),
+  const ctx=vm.createContext({TextEncoder,Blob,Response,URL,...(o&&o.noComp?{}:{CompressionStream}),...(o&&o.worker?{Worker:class FakeWorker{ constructor(){ this.msgs=[]; global.__fw=this; } postMessage(m){ this.msgs.push(m); } terminate(){ this.dead=true; } }}:{}),sendTelegramDirect:async(m)=>{ (global.__tg=global.__tg||[]).push(m); return {ok:true}; },window:win,document:doc,console,setInterval:(f,ms)=>{ (global.__ints=global.__ints||[]).push(ms); return 0; },setTimeout:()=>0,clearTimeout:noop,Date,Math,JSON,Intl,Map,Set,
+    localStorage:{getItem:k=>o&&o.ls&&k in o.ls?o.ls[k]:null,setItem:(k,v)=>{ if(o&&o.ls) o.ls[k]=String(v); }},navigator:{},location:{hash:""},fetch:()=>Promise.reject(new Error("no net")),
     stockbitRawRequest:undefined,state:{},performance:{now:()=>Date.now()}});
   ctx.globalThis=win; win.window=win;
   vm.runInContext(fs.readFileSync(path.join(root,"rt-core.js"),"utf8"),ctx,{filename:"rt-core.js"});
@@ -24,7 +24,8 @@ function load(){
 const row=(o)=>Object.assign({id:"0",time:"10:00:01",action:"buy",code:"BBCA",price:"9,000",change:"+1.00%",lot:"10",is_broker_exists:false,buyer:"",seller:"",
   trade_number:"1000",buyer_type:"BROKER_TYPE_UNSPECIFIED",seller_type:"BROKER_TYPE_UNSPECIFIED",market_board:"RG",buy_order_number:"0",sell_order_number:"0",group_order_number:"0"},o);
 const T0=Date.parse("2026-12-23T10:00:00+07:00");
-let pass=0; const t=(n,f)=>{ try{ f(); pass++; console.log("  ok  "+n); }catch(e){ console.error("  GAGAL "+n+"\n      "+e.message); process.exitCode=1; } };
+let pass=0; const queue=[]; const t=(n,f)=>{ queue.push([n,f]); };
+process.on("beforeExit",()=>{});
 
 t("id REST '0' tidak membuat transaksi satu saham saling menghapus", ()=>{
   const A=load(), {RT,ingest}=A;
@@ -145,12 +146,12 @@ t("render dyn(): kartu baru muncul di mode Lengkap dan tidak error", ()=>{
 });
 const mk=(tk,ts,px,lot,side)=>({tk,px,lot,side,est:false,ts,buyer:null,seller:null,oid:null,bF:false,sF:false,k:null,src:"r"});
 t("backtest pola: sinyal muncul saat transisi ke akumulasi dan hasil +15/+30 mnt dibaca dari harga sesudahnya", ()=>{
-  const A=load(), {btPrep,btRun,btEval,polaP}=A, t0=Date.parse("2026-12-22T10:00:00+07:00"), rows=[];
+  const A=load(), {btPrep,pbRun,btEval,polaP}=A, t0=Date.parse("2026-12-22T10:00:00+07:00"), rows=[];
   for(let i=0;i<10;i++){ rows.push(mk("TTTT",t0+i*1000,1000,5,"B")); rows.push(mk("TTTT",t0+i*1000+500,1000,5,"S")); }     // fase seimbang: pola belum A (20 transaksi)
   for(let i=0;i<6;i++) rows.push(mk("TTTT",t0+5*60000+i*1000,1000,500,"B"));                                                 // lot besar mulai membeli
   for(let i=0;i<6;i++) rows.push(mk("TTTT",t0+5*60000+i*1000+500,1000,5,"S"));                                               // lot kecil menjual
   for(let m=6;m<=40;m++) rows.push(mk("TTTT",t0+m*60000,m>=18?1050:1000,5,"B"));                                             // harga naik setelah ±12 menit
-  const pr=btPrep(rows.sort((a,b)=>a.ts-b.ts)), sg=btRun(pr,polaP());
+  const pr=btPrep(rows.sort((a,b)=>a.ts-b.ts)), sg=pbRun(pr,polaP());
   assert.strictEqual(sg.length,1,"jumlah sinyal "+sg.length); assert.ok(sg[0].r15>4.9&&sg[0].r30>4.9,"r15="+sg[0].r15+" r30="+sg[0].r30);
   const e=btEval([pr],polaP()); assert.strictEqual(e.n,1); assert.ok(e.s30.w===100);
   const none=btEval([pr],{B:4,S:1,Bp:70,Sp:40}); assert.strictEqual(none.n,0,"tanpa lot ≥1000 tidak boleh ada sinyal");
@@ -191,4 +192,64 @@ t("render: kartu serapan dan panduan fitur tampil", ()=>{
   const A=load(), {RT}=A; RT.view="lengkap"; RT.guide=true; A.dynRender(); const h=A.getHtml();
   ["Serapan — agresor dominan","Panduan fitur","Replay tape","Jurnal posisi"].forEach(x=>assert.ok(h.indexOf(x)>=0,"hilang: "+x));
 });
-console.log("\n"+pass+" tes lulus"+(process.exitCode?" — ADA YANG GAGAL":""));
+t("tidak ada deklarasi tingkat-atas atau aksi X.act ganda (penimpaan diam-diam fitur lama)", ()=>{
+  const L=fs.readFileSync(path.join(root,"running-trade.js"),"utf8").split("\n"), d={}, a={};
+  L.forEach((l,i)=>{ let m=l.match(/^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/); if(m) (d[m[1]]=d[m[1]]||[]).push(i+1); const c=l.match(/^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/); if(c) (d[c[1]]=d[c[1]]||[]).push(i+1); for(const q of l.matchAll(/X\.act\("([^"]+)"/g)) (a[q[1]]=a[q[1]]||[]).push(i+1); });
+  const dd=Object.entries(d).filter(([k,v])=>v.length>1), aa=Object.entries(a).filter(([k,v])=>v.length>1);
+  assert.deepStrictEqual(dd,[],"deklarasi ganda: "+JSON.stringify(dd)); assert.deepStrictEqual(aa,[],"aksi ganda: "+JSON.stringify(aa));
+});
+t("fitur bawaan tetap utuh: guideHtml (Cara pakai) dan btRun() (uji ulang TP1/SL) tanpa argumen", ()=>{
+  const A=load(); A.RT.view="lengkap"; A.dynRender(); const h=A.getHtml(); assert.ok(h.length>500);
+  const src=fs.readFileSync(path.join(root,"running-trade.js"),"utf8"); assert.ok(/function btRun\(\)\{/.test(src)&&/function guideHtml\(\)\{/.test(src));
+  A.btRunOrig(); assert.ok(typeof A.RT.btHtml==="string"&&A.RT.btHtml.length>0,"btRun() bawaan tidak menghasilkan keluaran");
+});
+t("ekspor Excel: .xlsx valid (zip+XML), gaya header, filter, freeze, format angka, sel kosong rapi", async()=>{
+  const A=load(), {RT,ingest,xlsxBuild,xlsFromTable,xlsSigSheet,xlsInfo,rec}=A; const now=Date.now();
+  for(let i=0;i<25;i++) ingest(row({trade_number:String(9900+i),code:"XLSA",action:i%2?"buy":"sell",price:"1,000",lot:i%2?"600":"6"}),"rest",now-60000+i*100);
+  rec("H","XLSA",1000,"uji, dengan koma & \"kutip\""); RT.view="lengkap"; A.dynRender();
+  const ids=Object.keys(RT.tblData).filter(id=>RT.tblData[id].rows.length), sheets=ids.map(xlsFromTable).filter(Boolean); sheets.push(xlsSigSheet());
+  assert.ok(sheets.length>=3,"lembar terlalu sedikit");
+  const kg=sheets.find(s=>/Komposisi/.test(s.name)); assert.ok(kg,"tabel komposisi tidak diekspor");
+  const bi=kg.cols.findIndex(c=>/Besar 15 mnt/.test(c.h)); assert.ok(bi>=0);
+  assert.strictEqual(kg.rows[0][0],"XLSA","kolom ticker harus bersih dari ikon"); assert.ok(!kg.cols.some(c=>/^Komposisi (beli|jual)$/.test(c.h)),"kolom bar tidak boleh diekspor");
+  assert.strictEqual(kg.name,"Komposisi kelompok lot"); assert.ok(kg.cols.some(c=>/Porsi dari seluruh beli/.test(c.h)));
+  assert.strictEqual(kg.cols[bi].fmt,"p","kolom persen harus berformat %");
+  const bytes=await xlsxBuild(sheets,xlsInfo("uji")); assert.ok(bytes[0]===0x50&&bytes[1]===0x4b,"bukan zip");
+  const os=require("os"), cp=require("child_process"), outC=path.join(os.tmpdir(),"rt-test-deflate.xlsx"), outS=path.join(os.tmpdir(),"rt-test-stored.xlsx");
+  fs.writeFileSync(outC,bytes);
+  const B=load({noComp:true}); const bytes2=await B.xlsxBuild(sheets,B.xlsInfo("uji")); fs.writeFileSync(outS,bytes2);     // tanpa CompressionStream: zip tanpa kompresi
+  assert.ok(bytes.length<bytes2.length,"kompresi tidak mengecilkan berkas");
+  const py=cp.spawnSync("python3",["-c",fs.readFileSync(path.join(__dirname,"validate_xlsx.py"),"utf8"),outC,outS],{encoding:"utf8"});
+  if(py.error||py.status===127){ console.log("      (python3/openpyxl tidak tersedia — validasi struktur dilewati)"); return; }
+  assert.strictEqual(py.status,0,"validasi openpyxl gagal:\n"+py.stdout+py.stderr);
+});
+t("tab pengirim Telegram: hanya satu tab; tab lain dilewati; manual tetap terkirim; kunci basi diambil alih", async()=>{
+  const ls={}, A=load({ls}), B=load({ls}); global.__tg=[]; global.__tgflags=[];
+  assert.strictEqual(A.isLeader(),true); assert.strictEqual(B.isLeader(),false);
+  const r1=await B.tgSend("otomatis dari tab B"); assert.strictEqual(r1.skipped,true); assert.strictEqual(global.__tg.length,0,"tab B tidak boleh mengirim");
+  await B.tgSend("manual dari tab B",true); assert.strictEqual(global.__tg.length,1);
+  await A.tgSend("otomatis dari tab A"); assert.strictEqual(global.__tg.length,2);
+  B.CFG.tg=true; global.__tgflags=[]; B.fire("🧮 uji"); assert.strictEqual(global.__tgflags[global.__tgflags.length-1],false,"fire di tab pengikut tidak boleh meminta Telegram");
+  A.CFG.tg=true; global.__tgflags=[]; A.fire("🧮 uji"); assert.strictEqual(global.__tgflags[global.__tgflags.length-1],true);
+  const L=JSON.parse(ls.rt_leader); L.ts-=60000; ls.rt_leader=JSON.stringify(L);           // pemegang kunci mati (tab ditutup/ditidurkan)
+  assert.strictEqual(B.isLeader(),true,"kunci basi harus diambil alih");
+});
+t("log error: digabung bila sama berturut-turut, maksimal 20 entri", ()=>{
+  const A=load(), {RT,rtErr}=A; for(let i=0;i<5;i++) rtErr("rest",new Error("gagal sama")); assert.strictEqual(RT.errs.length,1); assert.strictEqual(RT.errs[0].n,5);
+  for(let i=0;i<30;i++) rtErr("x"+i,"e"+i); assert.strictEqual(RT.errs.length,20); assert.strictEqual(RT.errs[19].w,"x29");
+  assert.ok(/^\d{4}-\d{2}-\d{2}\.\d+$/.test(A.RT_BUILD),"format versi");
+});
+t("timer Worker: jadwal dikirim ke Worker, pesan memicu fungsi, dan jatuh balik ke timer biasa bila Worker error", ()=>{
+  global.__ints=[]; const A=load({worker:true}), W=A.WT, fw=global.__fw; assert.strictEqual(W.ok(),true);
+  assert.ok(fw.msgs.some(m=>m.op==="on"&&m.ms===1500),"tick utama harus di Worker"); assert.strictEqual(global.__ints.length,0,"tidak boleh ada timer biasa saat Worker hidup");
+  let hit=0; const id=W.every(()=>{ hit++; },777); assert.ok(fw.msgs.some(m=>m.op==="on"&&m.id===id&&m.ms===777));
+  fw.onmessage({data:id}); fw.onmessage({data:id}); assert.strictEqual(hit,2);
+  let once=0; const oid=W.after(()=>{ once++; },50); fw.onmessage({data:oid}); fw.onmessage({data:oid}); assert.strictEqual(once,1,"after hanya sekali");
+  W.cancel(id); assert.ok(fw.msgs.some(m=>m.op==="off"&&m.id===id)); fw.onmessage({data:id}); assert.strictEqual(hit,2,"setelah cancel tidak boleh terpicu");
+  fw.onerror(); assert.strictEqual(W.ok(),false,"setelah error Worker dimatikan"); assert.ok(global.__ints.includes(1500),"jadwal harus pindah ke timer biasa: "+JSON.stringify(global.__ints));
+  const n=global.__ints.length; W.every(()=>{},999); assert.strictEqual(global.__ints.length,n+1);
+});
+(async()=>{
+  for(const [n,f] of queue){ try{ await f(); pass++; console.log("  ok  "+n); }catch(e){ console.error("  GAGAL "+n+"\n      "+(e&&e.message||e)); process.exitCode=1; } }
+  console.log("\n"+pass+" tes lulus"+(process.exitCode?" — ADA YANG GAGAL":""));
+})();

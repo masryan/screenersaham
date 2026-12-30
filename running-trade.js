@@ -33,6 +33,21 @@ const RDate=(typeof window!=="undefined"&&window.Date)||globalThis.Date;
 const Date=function(...a){ return a.length?new RDate(...a):new RDate(Date.now()); };
 Date.prototype=RDate.prototype; Date.parse=RDate.parse; Date.UTC=RDate.UTC;
 Date.now=()=>RPL?RPL.v0+(RDate.now()-RPL.r0)*RPL.sp:RDate.now();
+const RT_BUILD="2026-12-30.1";                   // cap versi: tampil di 🩺 Cek kesehatan data dan diagnostik
+const WT=(()=>{      // timer di Web Worker: browser memperlambat setInterval/setTimeout tab tersembunyi (±1×/menit), timer Worker jauh lebih jarang dibatasi
+  let w=null, n=0; const regs=new Map();
+  const nat=(id,r)=>{ r.h=r.once?setTimeout(()=>{ regs.delete(id); r.fn(); },r.ms):setInterval(r.fn,r.ms); };
+  try{
+    if(typeof Worker!=="undefined"&&typeof Blob!=="undefined"&&typeof URL!=="undefined"&&URL.createObjectURL){
+      w=new Worker(URL.createObjectURL(new Blob(['const T=new Map();onmessage=e=>{const d=e.data;if(d.op==="on")T.set(d.id,setInterval(()=>postMessage(d.id),d.ms));else if(d.op==="off"){clearInterval(T.get(d.id));T.delete(d.id);}else if(d.op==="once")setTimeout(()=>postMessage(d.id),d.ms);};'],{type:"text/javascript"})));
+      w.onmessage=e=>{ const r=regs.get(e.data); if(!r) return; if(r.once) regs.delete(e.data); try{ const x=r.fn(); if(x&&x.catch) x.catch(()=>{}); }catch(err){ console.warn("running-trade timer:",err); } };
+      w.onerror=()=>{ try{ w.terminate(); }catch(e){} w=null; regs.forEach((r,id)=>nat(id,r)); };      // Worker diblokir (mis. CSP): pindah ke timer biasa tanpa kehilangan jadwal
+    }
+  }catch(e){ w=null; }
+  const add=(fn,ms,once)=>{ const id=++n, r={fn,ms,once}; regs.set(id,r); if(w) w.postMessage({op:once?"once":"on",id,ms}); else nat(id,r); return id; };
+  return {ok:()=>!!w, every:(fn,ms)=>add(fn,ms,false), after:(fn,ms)=>add(fn,ms,true),
+    cancel:id=>{ const r=regs.get(id); if(!r) return; regs.delete(id); if(w) w.postMessage({op:"off",id}); else if(r.h!=null){ clearInterval(r.h); clearTimeout(r.h); } }};
+})();
 const X=window.ExtrasAPI;
 if(!X){ console.warn("[running-trade] ExtrasAPI tidak ditemukan — muat extras.js lebih dulu."); return; }
 if(!window.RTCore){        // cadangan: bila index.html belum memuat rt-core.js, muat sendiri lalu jalankan ulang file ini
@@ -340,15 +355,15 @@ function watchList(){            // manual dulu, lalu Watchlist/Posisi, lalu Sma
   return [...new Set(man.concat(fol,auto,rep))].slice(0,60);
 }
 function applyPoll(){            // penjadwalan sendiri: tarikan berikut mulai segera setelah yang lama selesai (interval = jarak minimum, bukan jeda tetap)
-  if(RT.poll){ clearTimeout(RT.poll); RT.poll=null; }
+  if(RT.poll){ WT.cancel(RT.poll); RT.poll=null; }
   const g=++RT.gen;
   if(RT.on&&CFG.rest){
     const loop=async()=>{
       if(g!==RT.gen||!RT.on||!CFG.rest) return;
       const t0=Date.now();
-      try{ await pollOnce(); }catch(e){ RT.st.restErr=String(e&&e.message||e); }
+      try{ await pollOnce(); }catch(e){ RT.st.restErr=String(e&&e.message||e); rtErr("rest",e); }
       if(g!==RT.gen) return;
-      RT.poll=setTimeout(loop,Math.max(300,Math.max(1,CFG.pollSec)*1000-(Date.now()-t0)));
+      RT.poll=WT.after(loop,Math.max(300,Math.max(1,CFG.pollSec)*1000-(Date.now()-t0)));
     };
     loop();
   }
@@ -819,7 +834,6 @@ function tblLines(id){
   t.rows.forEach(r=>L.push(cs.map(h=>{ let v; try{ v=h.k(r); }catch(e){ v=null; } if(h.h==="Waktu"&&typeof v==="number") v=new Date(v).toISOString(); return csvCell(v); }).join(",")));
   return L;
 }
-function exportTable(id){ const L=tblLines(id); return L?L.join("\n"):""; }
 function exportCsv(){
   const L=["# Running Trade — ekspor "+new Date().toLocaleString("id-ID")+" · jendela akumulasi "+CFG.accWin+" mnt · mode Buy/Sell: "+(RT.mode==="cum"?"sejak Mulai":"jendela")+" · nilai Rp, lot, dan persen sebagai angka mentah (kolom grafik dilewati)"];
   Object.keys(RT.tblData).forEach(id=>{
@@ -828,10 +842,148 @@ function exportCsv(){
   });
   return L.join("\n");
 }
-function dlCsv(text,name){
-  try{ const b=new Blob(["\ufeff"+text],{type:"text/csv;charset=utf-8"}), u=URL.createObjectURL(b), a=document.createElement("a"); a.href=u; a.download="running-trade-"+(name?name+"-":"")+new Date().toISOString().slice(0,16).replace(/[-:T]/g,"")+".csv"; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(u); a.remove(); },500); X.toast("CSV diunduh","up"); }
-  catch(e){ copy(text,"Unduhan tidak didukung — CSV disalin ke clipboard"); }
+/* ---------- Ekspor Excel (.xlsx) tanpa library: header berwarna, lebar kolom otomatis, format angka/persen/waktu, filter, baris header terkunci ---------- */
+const XLS={crc:null};
+function crc32(u8){ let t=XLS.crc; if(!t){ t=XLS.crc=new Int32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=c&1?0xEDB88320^(c>>>1):c>>>1; t[n]=c; } } let c=-1; for(let i=0;i<u8.length;i++) c=t[(c^u8[i])&255]^(c>>>8); return (c^-1)>>>0; }
+const xe=v=>String(v==null?"":v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,"").replace(/[&<>"]/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[m]));
+const xcol=n=>{ let r=""; n++; while(n>0){ const m=(n-1)%26; r=String.fromCharCode(65+m)+r; n=Math.floor((n-1)/26); } return r; };
+const XLS_FMT={t:2,i:3,d:4,p:5,dt:6,si:7,sd:8,sp:9};          // indeks gaya sel (lihat styles.xml di bawah)
+const xlsPlain=v=>String(v==null?"":v).replace(/<[^>]*>/g," ").replace(/&nbsp;/g," ").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&").replace(/\s+/g," ").trim();
+const xlsSerial=ms=>(ms+7*3600000)/86400000+25569;           // epoch ms -> nomor seri Excel pada waktu WIB
+const XLS_STYLES='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+ +'<numFmts count="5"><numFmt numFmtId="164" formatCode="0.0&quot;%&quot;"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy\\ hh:mm:ss"/><numFmt numFmtId="166" formatCode="+#,##0;[Red]\\-#,##0;0"/><numFmt numFmtId="167" formatCode="+#,##0.00;[Red]\\-#,##0.00;0.00"/><numFmt numFmtId="168" formatCode="+0.0&quot;%&quot;;[Red]\\-0.0&quot;%&quot;;0.0&quot;%&quot;"/></numFmts>'
+ +'<fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="14"/><color rgb="FF1F3864"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>'
+ +'<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F3864"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor indexed="64"/></patternFill></fill></fills>'
+ +'<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFBFBFBF"/></left><right style="thin"><color rgb="FFBFBFBF"/></right><top style="thin"><color rgb="FFBFBFBF"/></top><bottom style="thin"><color rgb="FFBFBFBF"/></bottom><diagonal/></border></borders>'
+ +'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+ +'<cellXfs count="13"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+ +'<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>'
+ +'<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+ +'<xf numFmtId="3" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+ +'<xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+ +'<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+ +'<xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+ +'<xf numFmtId="166" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+ +'<xf numFmtId="167" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+ +'<xf numFmtId="168" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>'
+ +'<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+ +'<xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'
+ +'<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'
+ +'</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+function xlsSheetXml(sh,selected){
+  const cols=sh.cols, nR=sh.rows.length, nC=cols.length, W=cols.map((c,i)=>{ if(c.w) return c.w; const hw=xlsPlain(c.h).split(/\s+/).reduce((q,w)=>Math.max(q,w.length),0); let m=Math.min(24,Math.max(8,hw*1.15+3,Math.min(18,xlsPlain(c.h).length*0.6+2))); const take=Math.min(nR,200);
+    for(let r=0;r<take;r++){ const v=sh.rows[r][i]; if(v==null) continue; const L=c.fmt==="dt"?19:(typeof v==="number"?String(Math.round(v)).length+(c.fmt==="d"||c.fmt==="sd"?4:2)+(String(Math.round(v)).length>3?Math.floor(String(Math.round(v)).length/3):0):String(v).length+1); if(L>m) m=Math.min(sh.maxW||48,L); } return m; });
+  let x='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="'+(sh.tab||"FF1F3864")+'"/><pageSetUpPr fitToPage="1"/></sheetPr>'
+   +'<dimension ref="A1:'+xcol(Math.max(0,nC-1))+(nR+1)+'"/><sheetViews><sheetView workbookViewId="0" showGridLines="0"'+(selected?' tabSelected="1"':'')+'>'+(sh.freeze!==false&&nR?'<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>':'')+'</sheetView></sheetViews>'
+   +'<sheetFormatPr defaultRowHeight="15"/><cols>'+W.map((w,i)=>'<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+w.toFixed(1)+'" customWidth="1"/>').join("")+'</cols><sheetData>'
+   +'<row r="1" ht="'+Math.min(78,Math.max(30,15*Math.max(...cols.map((c,i)=>Math.ceil(xlsPlain(c.h).length*1.05/Math.max(6,W[i]-1)))))+4)+'" customHeight="1">'+cols.map((c,i)=>'<c r="'+xcol(i)+'1" s="1" t="inlineStr"><is><t xml:space="preserve">'+xe(xlsPlain(c.h))+'</t></is></c>').join("")+'</row>';
+  sh.rows.forEach((row,ri)=>{ const rn=ri+2; x+='<row r="'+rn+'">'+cols.map((c,i)=>{ const v=row[i], ref=xcol(i)+rn, st=XLS_FMT[c.fmt||"t"]||2, wrap=c.wrap;
+      if(v==null||v==="") return '<c r="'+ref+'" s="'+st+'"/>';
+      if(typeof v==="number"&&isFinite(v)&&c.fmt!=="t") return '<c r="'+ref+'" s="'+st+'"><v>'+(c.fmt==="dt"?xlsSerial(v):v)+'</v></c>';
+      return '<c r="'+ref+'" s="'+(wrap?12:2)+'" t="inlineStr"><is><t xml:space="preserve">'+xe(typeof v==="number"?String(v):v)+'</t></is></c>'; }).join("")+'</row>'; });
+  x+='</sheetData>'+(sh.filter!==false&&nR&&nC?'<autoFilter ref="A1:'+xcol(nC-1)+(nR+1)+'"/>':'')+'<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
+  return x;
 }
+function xlsInfoXml(info){      // lembar "Info": judul, pasangan label/nilai, lalu daftar sheet
+  const rows=[]; let r=1, x='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FF7F7F7F"/><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0" tabSelected="1"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="30" customWidth="1"/><col min="2" max="2" width="78" customWidth="1"/><col min="3" max="3" width="10" customWidth="1"/></cols><sheetData>';
+  const t=(ref,st,v)=>'<c r="'+ref+'" s="'+st+'" t="inlineStr"><is><t xml:space="preserve">'+xe(v)+'</t></is></c>';
+  x+='<row r="1" ht="24" customHeight="1">'+t("A1",10,info.title)+'</row>'; r=3;
+  info.pairs.forEach(p=>{ x+='<row r="'+r+'">'+t("A"+r,11,p[0])+t("B"+r,12,p[1])+'</row>'; r++; });
+  r++; x+='<row r="'+r+'" ht="22" customHeight="1">'+t("A"+r,1,"Sheet")+t("B"+r,1,"Isi")+t("C"+r,1,"Baris")+'</row>'; r++;
+  info.sheets.forEach(sh=>{ x+='<row r="'+r+'">'+t("A"+r,2,sh.name)+t("B"+r,12,sh.desc||"")+'<c r="C'+r+'" s="3"><v>'+sh.n+'</v></c></row>'; r++; });
+  r++; x+='<row r="'+r+'" ht="34" customHeight="1">'+t("A"+r,12,info.note||"")+t("B"+r,12,"")+t("C"+r,12,"")+'</row></sheetData><mergeCells count="1"><mergeCell ref="A'+r+':C'+r+'"/></mergeCells><pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
+  return x;
+}
+async function xlsZip(files){
+  const enc=new TextEncoder(), parts=[], cen=[], u16=n=>[n&255,(n>>8)&255], u32=n=>[n&255,(n>>8)&255,(n>>16)&255,(n>>>24)&255], canDef=typeof CompressionStream!=="undefined"&&typeof Response!=="undefined"&&typeof Blob!=="undefined";
+  let off=0;
+  for(const f of files){
+    const nm=enc.encode(f.name), raw=typeof f.data==="string"?enc.encode(f.data):f.data, crc=crc32(raw); let data=raw, meth=0;
+    if(canDef&&raw.length>512){ try{ data=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer()); meth=8; }catch(e){ data=raw; meth=0; } }
+    const lh=Uint8Array.from([0x50,0x4b,3,4,...u16(20),...u16(0x0800),...u16(meth),...u16(0),...u16(0x21),...u32(crc),...u32(data.length),...u32(raw.length),...u16(nm.length),...u16(0)]);
+    parts.push(lh,nm,data);
+    cen.push(Uint8Array.from([0x50,0x4b,1,2,...u16(20),...u16(20),...u16(0x0800),...u16(meth),...u16(0),...u16(0x21),...u32(crc),...u32(data.length),...u32(raw.length),...u16(nm.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(off)]),nm);
+    off+=lh.length+nm.length+data.length;
+  }
+  const cdSize=cen.reduce((t,a)=>t+a.length,0), end=Uint8Array.from([0x50,0x4b,5,6,0,0,0,0,...u16(files.length),...u16(files.length),...u32(cdSize),...u32(off),0,0]);
+  const all=parts.concat(cen,[end]), out=new Uint8Array(all.reduce((t,a)=>t+a.length,0)); let p=0; all.forEach(a=>{ out.set(a,p); p+=a.length; });
+  return out;
+}
+const xlsName=(raw,used)=>{ let n=String(raw).replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}\u{2B00}-\u{2BFF}]/gu,"").replace(/[\[\]:*?\/\\]/g," ").replace(/\s+/g," ").trim(); if(n.length>31){ const c=n.slice(0,31), sp=c.lastIndexOf(" "); n=(sp>=15?c.slice(0,sp):c).trim(); } n=n||"Sheet"; let k=2, b=n; while(used.has(n.toLowerCase())) n=b.slice(0,28)+" "+(k++); used.add(n.toLowerCase()); return n; };
+async function xlsxBuild(sheets,info){      // sheets: [{name,desc,cols:[{h,fmt,w,wrap}],rows:[[..]],tab,filter,freeze,maxW}] -> Uint8Array .xlsx
+  const used=new Set(["info"]), list=sheets.map(sh=>({...sh,name:xlsName(sh.name,used)})), files=[];
+  const wbSheets=['Info'].concat(list.map(s=>s.name)), esc=n=>"'"+n.replace(/'/g,"''")+"'";
+  files.push({name:"[Content_Types].xml",data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+wbSheets.map((n,i)=>'<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join("")+'</Types>'});
+  files.push({name:"_rels/.rels",data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'});
+  files.push({name:"xl/workbook.xml",data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>'+wbSheets.map((n,i)=>'<sheet name="'+xe(n)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join("")+'</sheets><definedNames>'
+    +list.map((sh,i)=>sh.filter!==false&&sh.rows.length&&sh.cols.length?'<definedName name="_xlnm._FilterDatabase" localSheetId="'+(i+1)+'" hidden="1">'+xe(esc(sh.name))+'!$A$1:$'+xcol(sh.cols.length-1)+'$'+(sh.rows.length+1)+'</definedName>':"").join("")+'</definedNames></workbook>'});
+  files.push({name:"xl/_rels/workbook.xml.rels",data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+wbSheets.map((n,i)=>'<Relationship Id="rId'+(i+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join("")+'<Relationship Id="rId'+(wbSheets.length+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'});
+  files.push({name:"xl/styles.xml",data:XLS_STYLES});
+  files.push({name:"xl/worksheets/sheet1.xml",data:xlsInfoXml({...info,sheets:list.map(s=>({name:s.name,desc:s.desc,n:s.rows.length}))})});
+  list.forEach((sh,i)=>files.push({name:"xl/worksheets/sheet"+(i+2)+".xml",data:xlsSheetXml(sh,false)}));
+  return xlsZip(files);
+}
+function xlsColFmt(h,vals,samples){
+  if(h.s) return "t"; const nums=vals.filter(v=>typeof v==="number"); if(!nums.length) return "t";
+  if((/waktu/i.test(h.h)&&nums.every(v=>v>1e11))||nums.every(v=>v>1.4e12&&v<1.95e12)) return "dt";
+  const pct=/%|persen|rasio|ratio/i.test(h.h)||samples.some(x=>/^[+\-−]?[\d.,]+\s*%/.test(x)), signed=/net|selisih|perubahan|chg|gain|hasil|besar − kecil|harga 10|(^|\s)R$|^R$|diff/i.test(h.h), isInt=nums.every(v=>Number.isInteger(v));
+  return pct?(signed?"sp":"p"):(signed?(isInt?"si":"sd"):(isInt?"i":"d"));
+}
+const XLS_SHORT={rtkg:"Komposisi kelompok lot",rtbt:"Jenis broker",rtbh:"Broker konsisten",rtsp:"Order dipecah",rtab:"Serapan",rtjr:"Jurnal posisi",rtrp:"Order berulang"};
+const XLS_DESC={rtkg:"Persen beli per kelompok lot, porsi nilai, dan asal uang beli/jual per saham (akumulasi harian)",rtbt:"Net beli asing/lokal/pemerintah per saham (jendela akumulasi)",rtbh:"Broker pembeli utama yang konsisten lintas hari",rtsp:"Order besar yang dipecah (nomor order sama)",rtab:"Agresor dominan tetapi harga bertahan (10 menit)",rtjr:"Posisi yang diikuti: R, status, harga",rtrp:"Order dengan lot sama yang berulang"};
+function xlsFromTable(id){                 // tabel di layar -> lembar Excel: angka tetap angka, sel kosong ("–", NaN, penanda -1) dikosongkan, kolom teks memakai teks tampilan
+  const t=RT.tblData[id]; if(!t||!t.rows.length) return null; const cs=t.cols.filter(h=>h.k&&!h.x), vals=cs.map(()=>[]), smp=cs.map(()=>[]);
+  // kolom angka yang tampilannya berupa LABEL (mis. kode status -1/0/1 ditampilkan sebagai teks): ekspor label, bukan kodenya
+  const numLike=x=>/^[+\-−▲▼]?\s*(rp\s*)?[\d]/i.test(x), lab=cs.map(h=>{
+    if(h.s||/waktu|jam\b/i.test(h.h)) return false; let n=0,bad=0;
+    for(let i=0;i<t.rows.length&&n<40;i++){ let v,txt; try{ v=h.k(t.rows[i]); txt=xlsPlain(h.r(t.rows[i])); }catch(e){ continue; } if(typeof v!=="number"||txt===""||txt==="–"||txt==="-") continue; n++; if(!numLike(txt)) bad++; }
+    return n>0&&bad/n>0.5; });
+  const rows=t.rows.map(r=>cs.map((h,ci)=>{
+    let v; try{ v=h.k(r); }catch(e){ v=null; } let txt=""; try{ txt=xlsPlain(h.r(r)); }catch(e){}
+    if(lab[ci]){ const o=txt==="–"||txt==="-"||txt===""?null:txt; vals[ci].push(null); if(o&&smp[ci].length<5) smp[ci].push(o); return o; }
+    const dash=txt==="–"||txt==="-", kv=typeof v==="string"?xlsPlain(v):"";
+    let o; if(h.s||typeof v==="string") o=dash?null:(kv.length>=3?kv:(txt||kv||null)); else if(v instanceof Date) o=v.getTime(); else if(typeof v==="number") o=isFinite(v)&&!dash?v:null; else o=null;
+    vals[ci].push(o); if(smp[ci].length<5&&txt&&!dash) smp[ci].push(txt); return o; }));
+  const cols=cs.map((h,ci)=>({h:xlsPlain(h.h),fmt:lab[ci]?"t":xlsColFmt({h:xlsPlain(h.h),s:h.s},vals[ci],smp[ci])}));
+  if(id==="rtkg"){           // tabel komposisi: tambahkan porsi nilai tiap kelompok lot terhadap total, dan porsi dari seluruh beli / jual
+    GR.forEach((gr,i)=>{ cols.push({h:"Porsi nilai "+gr[2]+" lot (%)",fmt:"p"}); t.rows.forEach((r,ri)=>rows[ri].push(r.tot>0?(r.g[i].bv+r.g[i].sv)/r.tot*100:null)); });
+    GR.forEach((gr,i)=>{ cols.push({h:"Porsi dari seluruh beli "+gr[2]+" lot (%)",fmt:"p"}); t.rows.forEach((r,ri)=>rows[ri].push(r.tb>0?r.g[i].bv/r.tb*100:null)); });
+    GR.forEach((gr,i)=>{ cols.push({h:"Porsi dari seluruh jual "+gr[2]+" lot (%)",fmt:"p"}); t.rows.forEach((r,ri)=>rows[ri].push(r.ts>0?r.g[i].sv/r.ts*100:null)); });
+  }
+  const nm=XLS_SHORT[id]||expName(id);
+  return {name:nm,desc:XLS_DESC[id]||("Tabel \""+xlsPlain(expName(id)).replace(/^[^\p{L}\p{N}]+/u,"")+"\" dari tampilan Running Trade"),cols,rows};
+}
+function xlsInfo(title,extra){
+  const f=C.filterLabels(CFG,{sec:RT.sec,secName:RT.sec,q:RT.q}), cov=RT.cov&&RT.cov.got>=300?Math.round(RT.cov.got/(RT.cov.got+RT.cov.miss)*100)+"%":"–";
+  return {title,note:"Nilai Rp, lot, dan persen berupa angka (bisa diurutkan, difilter, dan dihitung). Sel kosong = tidak ada data. Waktu dalam WIB. Ringkasan aliran transaksi, bukan nasihat investasi.",
+    pairs:[["Diekspor",new Date(Date.now()+7*3600000).toISOString().slice(0,19).replace("T"," ")+" WIB"],["Jendela akumulasi",CFG.accWin+" menit"],["Mode Buy/Sell",RT.mode==="cum"?"sejak Mulai":"jendela"],["Min lot",String(CFG.minLot||0)],["Filter aktif",f.length?f.join("; "):"tidak ada"],["Transaksi di memori",fpx(RT.st.trades)],["Cakupan data",cov],["Pasar",RT.st.open===false?"tutup":"buka"]]};
+}
+const xlsStamp=()=>new Date(Date.now()+7*3600000).toISOString().slice(0,16).replace(/[-:T]/g,"");
+function dlXlsx(bytes,name){
+  const b=new Blob([bytes],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), u=URL.createObjectURL(b), a=document.createElement("a");
+  a.href=u; a.download="running-trade-"+(name?name+"-":"")+xlsStamp()+".xlsx"; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(u); a.remove(); },800);
+}
+async function exportXlsx(sheets,title,fname,okMsg){
+  if(!sheets.length){ X.toast("Tidak ada data untuk diekspor","down"); return; }
+  try{ const bytes=await xlsxBuild(sheets,xlsInfo(title)); dlXlsx(bytes,fname); X.toast(okMsg||("Excel diunduh: "+sheets.length+" sheet"),"up"); }
+  catch(e){ rtErr("xlsx",e); X.toast("Ekspor Excel gagal: "+String(e&&e.message||e).slice(0,120),"down"); }
+}
+function xlsSigSheet(){
+  const L=sigs(), r2=(a,b)=>typeof b==="number"&&a>0?(b-a)/a*100:null, hs=o=>o===undefined||o===null?"menunggu":o===false?"tak terukur":o==="T"?"TP1 dulu":o==="S"?"SL dulu":o==="N"?"tak tersentuh":String(o);
+  return {name:"Riwayat sinyal",desc:"Semua sinyal yang tercatat beserta hasil +5/+15/+30 menit",tab:"FF2E75B6",
+    cols:[{h:"Waktu (WIB)",fmt:"dt"},{h:"Jenis",fmt:"t"},{h:"Preset",fmt:"t"},{h:"Ticker",fmt:"t"},{h:"Harga sinyal",fmt:"i"},{h:"Harga +5 mnt",fmt:"i"},{h:"Harga +15 mnt",fmt:"i"},{h:"Harga +30 mnt",fmt:"i"},{h:"Hasil +5 mnt (%)",fmt:"sp"},{h:"Hasil +15 mnt (%)",fmt:"sp"},{h:"Hasil +30 mnt (%)",fmt:"sp"},{h:"Info",fmt:"t",w:48,wrap:true},{h:"Status zona",fmt:"t"},{h:"SL",fmt:"i"},{h:"TP1",fmt:"i"},{h:"Hasil TP/SL",fmt:"t"},{h:"Pasar melemah",fmt:"t"}],
+    rows:L.slice().reverse().map(g=>[g.ts,xlsPlain(TY[g.ty]||g.ty),g.pr||"",g.tk,g.px||null,typeof g.p5==="number"?g.p5:null,typeof g.p15==="number"?g.p15:null,typeof g.p30==="number"?g.p30:null,r2(g.px,g.p5),r2(g.px,g.p15),r2(g.px,g.p30),g.info||"",g.zs||"",g.sl||null,g.tp1||null,hs(g.o),g.rg?"ya":""])};
+}
+function xlsPbtSheet(){
+  const b=RT.bt; if(!b||!b.cur) return null; const lbl=P=>({besar:GR[P.B][0]+"+",kecil:"<"+GR[P.S][1]}), row=(r,tag)=>[tag,lbl(r.P).besar,lbl(r.P).kecil,r.P.Bp,r.P.Sp,r.n,r.s15.w,r.s15.a,r.s30.w,r.s30.a,r.base30,r.al30];
+  return {name:"Backtest pola",desc:"Backtest alert 🧮 pada arsip tape: "+b.days.join(", ")+" ("+b.tested+" kombinasi; hasil terbaik cenderung terlalu optimistis)",tab:"FFC55A11",
+    cols:[{h:"Keterangan",fmt:"t",w:16},{h:"Lot besar",fmt:"t"},{h:"Lot kecil",fmt:"t"},{h:"Besar beli min (%)",fmt:"i"},{h:"Kecil beli maks (%)",fmt:"i"},{h:"Sinyal",fmt:"i"},{h:"Menang +15 mnt (%)",fmt:"p"},{h:"Rata² +15 mnt (%)",fmt:"sp"},{h:"Menang +30 mnt (%)",fmt:"p"},{h:"Rata² +30 mnt (%)",fmt:"sp"},{h:"Pasar +30 mnt (%)",fmt:"sp"},{h:"Unggul vs pasar (%)",fmt:"sp"}],
+    rows:[row(b.cur,"Aktif")].concat(b.grid.slice().sort((p,q)=>(q.al30==null?-1e9:q.al30)-(p.al30==null?-1e9:p.al30)).map(r=>row(r,"Kombinasi")))};
+}
+X.act("rtExpXlsx",()=>{ const ids=Object.keys(RT.tblData).filter(id=>RT.tblData[id].rows.length); if(!ids.length){ X.toast("Belum ada tabel — tekan ▶ Mulai dulu","down"); return; } exportXlsx(ids.map(id=>xlsFromTable(id)).filter(Boolean),"Running Trade — semua tabel yang tampil",""); });
+X.act("rtExpDl",()=>{ const ids=Object.keys(RT.tblData).filter(id=>RT.tblData[id].rows.length); if(!ids.length){ X.toast("Belum ada tabel — tekan ▶ Mulai dulu","down"); return; } exportXlsx(ids.map(id=>xlsFromTable(id)).filter(Boolean),"Running Trade — semua tabel yang tampil",""); });
+X.act("rtSigXlsx",()=>{ if(!sigs().length){ X.toast("Belum ada sinyal tercatat","down"); return; } exportXlsx([xlsSigSheet()],"Running Trade — riwayat sinyal","sinyal","Riwayat sinyal diunduh (Excel)"); });
+X.act("rtPbtXls",()=>{ const sh=xlsPbtSheet(); if(!sh){ X.toast("Jalankan 🧪 Backtest pola dulu","down"); return; } exportXlsx([sh],"Running Trade — backtest pola","backtest-pola","Hasil backtest diunduh (Excel)"); });
 /* ---------- kalibrasi dengan Stockbit & pengaturan kolom ---------- */
 function parseRp(t){            // "8,07 M" (miliar), "500 jt", "250 rb", "1.250.000.000", "1,2T"
   if(t==null) return null; const s0=String(t).toLowerCase().replace(/rp/g,"").replace(/\s+/g,""); const m=s0.match(/^([\d.,]+)(t|m|b|jt|j|rb|k)?$/); if(!m) return null;
@@ -1044,15 +1196,14 @@ function view(){
   <button class="ex-btn" data-act="rtTest">🔔 Tes alert</button>
     <button class="ex-btn" data-act="rtTokSync" title="Ambil token Stockbit terbaru dari Supabase (diisi extension Chrome)">🔄 Sinkron token</button>
     <button class="ex-btn rt-lk" data-act="rtColBtn">🧩 Atur kolom</button>
-    <button class="ex-btn" data-act="rtExpDl" title="Unduh semua tabel yang tampil sebagai satu file CSV">💾 Unduh semua (CSV)</button>
-    <button class="ex-btn" data-act="rtExpXlsx" title="Unduh semua tabel yang tampil sebagai file Excel, satu sheet per tabel">📗 Unduh Excel (per sheet)</button>
+    <button class="ex-btn pri" data-act="rtExpXlsx" title="Unduh semua tabel yang tampil sebagai satu file Excel: lembar Info + satu lembar per tabel, header berwarna, filter, angka sebagai angka">📗 Unduh Excel (semua tabel)</button>
     <button class="ex-btn" data-act="rtExpCopy">📋 Salin semua</button>
     <button class="ex-btn" data-act="rtAiRun" title="Kirim ringkasan tabel yang sedang tampil ke AI untuk dianalisa">🤖 Analisa AI</button>
     <button class="ex-btn" data-act="rtEod" title="Nilai sinyal hari ini terhadap harga transaksi terakhir">📊 Evaluasi hari ini</button>
     <button class="ex-btn" data-act="rtEodSend" title="Hitung lalu kirim ke Telegram">📨 Kirim evaluasi</button>
     <label class="rt-lk" title="Kirim evaluasi sinyal otomatis sekali per hari bursa setelah 16:00 WIB (Telegram harus sudah diatur)"><input id="rtx-eod" type="checkbox"${LS("rt_eod",true)?" checked":""}> Evaluasi otomatis 16:00</label>
     <label class="rt-lk" title="Buang transaksi yang broker pembelinya sama dengan broker penjual (silang): bukan tekanan beli/jual sungguhan"><input id="rtx-cross" type="checkbox"${CFG.dropCross!==false?" checked":""}> Abaikan transaksi silang broker</label>
-    <button class="ex-btn" data-act="rtBt" title="Uji aturan alert 🧮 pada arsip tape (3 hari terakhir) dan cari batas pola yang lebih baik">🧪 Backtest pola</button>
+    <button class="ex-btn" data-act="rtPbt" title="Uji aturan alert 🧮 pada arsip tape (3 hari terakhir) dan cari batas pola yang lebih baik">🧪 Backtest pola</button>
     <button class="ex-btn" data-act="rtAm" title="Susun dan kirim ringkasan pagi sekarang">☀️ Ringkasan pagi</button>
     <label class="rt-lk" title="Kirim ringkasan pagi ke Telegram otomatis pukul 08:45 WIB hari bursa (tab harus terbuka)"><input id="rtx-am" type="checkbox"${LS("rt_am",true)?" checked":""}> Ringkasan pagi 08:45</label>
     <button class="ex-btn" data-act="rtRpList" title="Putar ulang tape hari yang sudah diarsipkan (3 hari terakhir) dengan jam virtual">⏪ Replay tape</button>
@@ -1061,7 +1212,7 @@ function view(){
     <button class="ex-btn" data-act="rtGuide" title="Ringkasan semua fitur dan cara membacanya">📖 Panduan fitur</button>
     <label class="rt-lk" title="Alert saat lot besar mulai dominan membeli sementara lot kecil menjual (dan lot besar masih membeli 15 menit terakhir)"><input id="rtx-pola" type="checkbox"${CFG.polaAlert!==false?" checked":""}> Alert pola komposisi 🧮</label>
     <label class="rt-lk" title="Saat rata² perubahan harga saham tersibuk ≤ −ambang, alert beli diberi tanda atau diredam"><select id="rtx-rg"><option value="tandai"${CFG.rgMode==="tandai"||!CFG.rgMode?" selected":""}>Pasar melemah: beri tanda</option><option value="redam"${CFG.rgMode==="redam"?" selected":""}>Pasar melemah: redam alert beli</option><option value="off"${CFG.rgMode==="off"?" selected":""}>Filter pasar mati</option></select> ambang −<input id="rtx-rgt" type="number" min="0.3" step="0.1" value="${CFG.rgThr>0?CFG.rgThr:1}" style="width:50px">%</label>
-    <button class="ex-btn" data-act="rtHealth" title="Periksa token, REST, cakupan data, dan koneksi dalam satu klik">🩺 Cek kesehatan data</button>
+    <button class="ex-btn" data-act="rtHealth" title="Periksa token, REST, cakupan data, dan koneksi dalam satu klik">🩺 Cek kesehatan data</button><span class="ex-mut" style="align-self:center;font-size:11px" title="Versi berkas running-trade.js yang sedang berjalan">v${RT_BUILD}</span>
     <label class="rt-lk">🤖 Penyedia AI <select id="rtai-prov"><option value="anthropic"${(LS("rt_ai_prov","")||"anthropic")==="anthropic"?" selected":""}>Claude (Anthropic)</option><option value="gemini"${LS("rt_ai_prov","")==="gemini"?" selected":""}>Gemini (Google)</option></select></label>
     <label class="rt-lk">🔑 API key Claude <input id="rtai-key" type="password" autocomplete="off" placeholder="sk-ant-…" value="${E(LS("rt_ai_key","")||"")}" style="width:140px"></label>
     <label class="rt-lk">Model Claude <input id="rtai-model" type="text" value="${E(LS("rt_ai_model","")||"claude-sonnet-5-5")}" style="width:130px"></label>
@@ -1120,7 +1271,7 @@ function stbl(id,cols,rows,empty,o){
     return `<th${h.k?` class="rt-th" data-rt-sort="${id}|${i}"${h.s?"":" data-rt-num=\"1\""} title="Klik untuk urutkan"`:""}>${h.h}${on?(c.d<0?" ▼":" ▲"):""}</th>`; }).join("");
   let bad=0; const cell=(h,r)=>{ let v; try{ v=h.r(r); }catch(e){ bad++; return "-"; } if(typeof v==="string"&&/\bNaN\b|Infinity|undefined/.test(v.replace(/<[^>]*>/g,""))){ bad++; return "-"; } return v; };
   const body=data.map(r=>`<tr class="${o.cls?o.cls(r):""}">${vis.map(({h})=>`<td>${cell(h,r)}</td>`).join("")}</tr>`).join("");
-  return data.length?`<div style="text-align:right;margin:0 0 3px"><button class="ex-btn" data-rt-csv="${id}" style="font-size:11px;padding:1px 8px" title="Unduh tabel ini sebagai CSV (semua baris, ${fullRows.length} baris)">⬇ CSV</button></div><div class="ex-wrap" data-rt-w="${id}"><table class="ex-tbl"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>${bad?`<div class="ex-mut" style="font-size:11px">⚠ ${bad} sel tidak valid (NaN/kosong) ditampilkan "-".</div>`:""}${viol?`<div class="ex-warn" style="font-size:11px">⚠ ${viol} baris tidak lolos filter aktif (${E(vt.join(", "))}). Ini bug filter: tolong laporkan.</div>`:""}`:`<div class="ex-mut">${empty}</div>`;
+  return data.length?`<div style="text-align:right;margin:0 0 3px"><button class="ex-btn" data-rt-xls="${id}" style="font-size:11px;padding:1px 8px" title="Unduh tabel ini sebagai file Excel (semua baris, ${fullRows.length} baris)">⬇ Excel</button></div><div class="ex-wrap" data-rt-w="${id}"><table class="ex-tbl"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>${bad?`<div class="ex-mut" style="font-size:11px">⚠ ${bad} sel tidak valid (NaN/kosong) ditampilkan "-".</div>`:""}${viol?`<div class="ex-warn" style="font-size:11px">⚠ ${viol} baris tidak lolos filter aktif (${E(vt.join(", "))}). Ini bug filter: tolong laporkan.</div>`:""}`:`<div class="ex-mut">${empty}</div>`;
 }
 function sortClick(th){
   const p=th.getAttribute("data-rt-sort").split("|"), id=p[0], idx=+p[1], first=th.hasAttribute("data-rt-num")?-1:1, c=RT.sort[id];
@@ -1654,7 +1805,7 @@ function posPxOf(q){          // harga posisi: transaksi lokal, atau harga catat
 }
 function posUnf(q){ if(typeof cloudOk!=="function"||!cloudOk()||SRV.err==="table") return; try{ supaFetch(`${SUPABASE_URL}/rt_follow?pos_key=eq.${encodeURIComponent(posKey(q))}`,{method:"PATCH",headers:{...getSupaHeaders(),"Prefer":"return=minimal"},body:JSON.stringify({status:"UNFOLLOW",updated_at:new Date().toISOString()})}).catch(()=>{}); }catch(e){} }
 const posSrvNote=()=>{ if(typeof cloudOk!=="function"||!cloudOk()) return "☁️ Supabase belum dikonfigurasi: alert SL/TP hanya berjalan di browser."; if(SRV.err==="table") return `☁️ Tabel rt_follow belum ada: jalankan <code>sql/07_rt_follow.sql</code> agar SL/TP tetap dipantau server saat tab ditutup.`; if(SRV.err) return `☁️ <span class="ex-dn">Sinkron ke server gagal: ${E(SRV.err)}</span>`; if(SRV.at) return `☁️ Posisi tersinkron ke server (${Math.max(0,Math.round((Date.now()-SRV.at)/60000))} mnt lalu). Bila Edge Function <code>running-trade-monitor</code> terpasang, SL/TP tetap dipantau saat tab ditutup.`; return ""; };
-setInterval(()=>{ posSync(); },30000);
+WT.every(()=>{ posSync(); },30000);
 const folIcon=tk=>POS.some(q=>q.tk===tk&&!q.cl)?`<span title="Sedang diikuti">📍</span>`:`<span class="rt-tk" data-rt-fol="${E(tk)}" title="Ikuti rencana ini: alert saat TP1/TP2/SL tersentuh">📌</span>`;
 function followTk(tk){
   const z=zoneOf(tk); if(!z){ X.toast("Belum ada rencana/harga live untuk "+tk,"down"); return; }
@@ -1732,7 +1883,7 @@ function planText(r,z){
 async function sendPlanTg(r,z){
   const text=planText(r,z);
   try{
-    if(typeof sendTelegramDirect==="function"){ const q=await sendTelegramDirect(text); if(!q||!q.ok) X.toast("Telegram rencana "+r.tk+" gagal: "+((q&&q.error)||"tidak diketahui"),"down"); return; }
+    if(typeof sendTelegramDirect==="function"){ const q=await tgSend(text,true); if(!q||!q.ok) X.toast("Telegram rencana "+r.tk+" gagal: "+((q&&q.error)||"tidak diketahui"),"down"); return; }
     X.notify(text.replace(/<[^>]+>/g,""),true);
   }catch(e){ X.toast("Telegram rencana gagal: "+(e&&e.message||e),"down"); }
 }
@@ -1916,7 +2067,7 @@ function dyn(){
   const kgC=[{h:"Ticker",s:1,k:a=>a.tk,r:a=>tkc(a.tk)},{h:"Total nilai",k:a=>a.tot,r:a=>fv(a.tot)},{h:"Beli %",k:a=>a.bp,r:a=>`<b class="${pcl(a.bp)}">${a.bp.toFixed(0)}%</b>`},
     ...GR.map((gr,i)=>({h:gr[2]+" lot",k:a=>{ const x=a.g[i], v=x.bv+x.sv; return v>0?x.bv/v*100:-1; },r:a=>{ const x=a.g[i], v=x.bv+x.sv; if(!(v>0)) return '<span class="ex-mut">–</span>'; const p=x.bv/v*100;
       return `<span class="${pcl(p)}" title="Beli ${fv(x.bv)} (${a.tb>0?(x.bv/a.tb*100).toFixed(0):0}% dari seluruh beli) · Jual ${fv(x.sv)} (${a.ts>0?(x.sv/a.ts*100).toFixed(0):0}% dari seluruh jual) · ${fpx(x.n)} transaksi"><b>${p.toFixed(0)}%</b></span><div class="ex-mut" style="font-size:10px">${(v/a.tot*100).toFixed(0)}% nilai</div>`; }})),
-    {h:"Komposisi beli",k:a=>a.tb,r:a=>segBar(a.g.map(x=>x.bv),a.tb)},{h:"Komposisi jual",k:a=>a.ts,r:a=>segBar(a.g.map(x=>x.sv),a.ts)},
+    {h:"Komposisi beli",x:1,k:a=>a.tb,r:a=>segBar(a.g.map(x=>x.bv),a.tb)},{h:"Komposisi jual",x:1,k:a=>a.ts,r:a=>segBar(a.g.map(x=>x.sv),a.ts)},
     {h:"Besar − kecil",k:a=>a.diff==null?-999:a.diff,r:a=>a.diff==null?'<span class="ex-mut">–</span>':`<span class="${a.diff>=15?"ex-up":a.diff<=-15?"ex-dn":""}" title="Beli% kelompok ${BL} lot dikurangi beli% kelompok ${SL} lot (poin persen)">${a.diff>0?"+":""}${a.diff.toFixed(0)}</span>`},
     {h:"Besar 15 mnt",k:a=>a.wBig==null?-1:a.wBig,r:a=>a.wBig==null?'<span class="ex-mut">–</span>':`<span class="${pcl(a.wBig)}" title="Persen beli pada transaksi ${BL} lot dalam 15 menit terakhir (${a.wBigN} transaksi)"><b>${a.wBig.toFixed(0)}%</b></span><div class="ex-mut" style="font-size:10px">${fv(a.wBigV)}</div>`},
     {h:"Tren",s:1,k:a=>a.trend,r:a=>a.trend==="U"?'<span class="ex-up" title="Beli lot besar 15 menit terakhir lebih kuat dari rata² hari ini">▲ menguat</span>':a.trend==="D"?'<span class="ex-dn" title="Beli lot besar 15 menit terakhir melemah dibanding rata² hari ini">▼ melemah</span>':a.trend==="F"?'<span class="ex-mut">► datar</span>':'<span class="ex-mut">–</span>'},
@@ -2026,7 +2177,7 @@ function dyn(){
   const flowHint=rk?`<div class="rt-flow ex-mut"><b>Cara pakai:</b> ① <b>Radar</b> = saham yang banyak sinyalnya → ② <b>Combo</b> = apakah benar-benar sedang dibeli sekarang → ③ <b>Lot besar</b> = ada uang besar? Perlu lebih dalam (HAKA, bandar, asing, sektor, gain)? Pilih tampilan <b>Lengkap</b>.</div>`:"";
   el.innerHTML=`${flowHint}<div class="ex-card">${statHtml}
     ${s.symBad>s.symOk?`<div class="ex-warn" style="margin-top:6px">Filter symbols[] tampaknya diabaikan Stockbit (respons berisi saham lain), jadi pemantauan per ticker tidak efektif. Kosongkan Ticker otomatis/manual untuk memakai seluruh pasar, atau kirim contoh respons ke chat.</div>`:""}${s.restErr?`<div class="ex-warn" style="margin-top:6px">REST: ${E(s.restErr)}</div>`:""}${s.trades>=30&&!s.brk?`<div class="ex-warn" style="margin-top:6px">Running trade tidak membawa kode broker (0 dari ${s.trades} transaksi), jadi kolom Beli → Jual, tabel Bandar, dan Asing kosong. ${CFG.bday?(RT.bdErr?`Cadangan Broker Summary harian gagal: <b>${E(RT.bdErr)}</b> — cek Token dan Endpoint Broker Summary di Pengaturan. `:`Cadangan aktif: <b>Broker Summary harian Stockbit</b> dipakai untuk kolom Top 3 broker (bertanda "harian"), sinyal 🐋 dan 🌍 (${Array.from(RT.bday.values()).filter(e=>e.ok).length} saham terambil). `):"Cadangan Broker Summary harian dimatikan di pengaturan. "} Nama field baris REST: <b>${E(RT.restKeys.join(", ")||"-")}</b>. Kirim isi Diagnostik (📋 Salin diagnostik) ke chat bila field broker ada tetapi namanya belum dikenali.</div>`:""}${fltChip}${secNote}${tokWarn}${lagWarn}${covWarn}${feedWarn}${warn}</div>
-  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${guideHtml()}${rpHtml()}${btHtml()}${aiHtml()}${healthHtml()}${eodHtml()}${rk?radarHtml+comboHtml+scHtml+lotHtml:comboHtml+scHtml+radarHtml}
+  ${RT.sel?detail(RT.sel):""}${planNote()}${posHtml()}${featGuideHtml()}${rpHtml()}${btHtml()}${aiHtml()}${healthHtml()}${eodHtml()}${rk?radarHtml+comboHtml+scHtml+lotHtml:comboHtml+scHtml+radarHtml}
   ${rk?"":`  ${gainCard}
   ${gsCard}
   ${ghCard}
@@ -2177,7 +2328,7 @@ function sigHtml(){
     <div class="ex-chips">${sum||'<span class="ex-mut">Belum ada sinyal tercatat.</span>'}</div>
     ${tbl(["Waktu","Jenis","Ticker","Harga sinyal","+5 mnt","+15 mnt","+30 mnt","TP1/SL","Info"],rows,"Sinyal akan tercatat otomatis saat alert muncul.")}
     <div class="ex-mut" style="margin:6px 0">Hasil diukur dari transaksi terakhir yang masuk saat 15/30 menit berlalu. Kalau tab ditutup atau saham itu sepi, hasilnya ditandai "tak terukur". Hit-rate = persentase sinyal dengan harga +30 menit lebih tinggi dari harga sinyal.</div>
-    <button class="ex-btn" data-act="rtCopySig">📋 Salin CSV</button><button class="ex-btn" data-act="rtClearSig">🗑 Hapus riwayat</button></div>`;
+    <button class="ex-btn pri" data-act="rtSigXlsx">📗 Unduh Excel</button><button class="ex-btn" data-act="rtCopySig">📋 Salin CSV</button><button class="ex-btn" data-act="rtClearSig">🗑 Hapus riwayat</button></div>`;
 }
 /* ---------- notifikasi browser + bunyi ---------- */
 let AC=null;
@@ -2194,7 +2345,7 @@ const BUYE=["🔥","🐋","🧲","🚀","📈","🎯","🧮","🛡"];
 function fire(msg){
   if(RPL){ if(RT.replay) RT.replay.alerts.push({ts:Date.now(),msg}); return; }
   if(BUYE.some(e=>msg.indexOf(e)===0)&&rgBad()){ if(CFG.rgMode==="redam"){ RT.st.rgMuted=(RT.st.rgMuted||0)+1; return; } msg+="  ⚠️ pasar melemah ("+mkIdx().toFixed(1)+"%)"; }
-  X.notify(msg,CFG.tg);
+  X.notify(msg,CFG.tg&&isLeader());
   if(CFG.snd) beep();
   try{ if(CFG.bn&&typeof Notification!=="undefined"&&Notification.permission==="granted"&&document.hidden) new Notification("⚡ Running Trade",{body:msg.replace(/^[^\s]+\s/,"")}); }catch(e){}
 }
@@ -2351,7 +2502,7 @@ function digestText(kind){
 async function sendDigest(kind){
   const text=digestText(kind);
   try{
-    if(typeof sendTelegramDirect==="function"){ const r=await sendTelegramDirect(text); if(!r||!r.ok){ X.toast("Digest Telegram gagal: "+((r&&r.error)||"tidak diketahui"),"down"); return false; } X.toast("Digest Telegram terkirim","up"); return true; }
+    if(typeof sendTelegramDirect==="function"){ const r=await tgSend(text,kind==="manual"); if(!r||!r.ok){ X.toast("Digest Telegram gagal: "+((r&&r.error)||"tidak diketahui"),"down"); return false; } if(!r.skipped) X.toast("Digest Telegram terkirim","up"); return true; }
     X.notify(text.replace(/<[^>]+>/g,""),true); return true;      // cadangan: lewat jalur notifikasi biasa
   }catch(e){ X.toast("Digest Telegram gagal: "+(e&&e.message||e),"down"); return false; }
 }
@@ -2759,7 +2910,7 @@ async function bhLoad(){
   catch(e){ RT.bhErr=String(e&&e.message||e).slice(0,120); } finally{ RT.bhBusy=false; }
 }
 function bhTick(){ if(RPL||!RT.on||!cloudOk()) return; const now=Date.now(); if(!RT.bhAt||now-RT.bhAt>3600000){ RT.bhAt=now; bhLoad().catch(()=>{}); } }
-setInterval(bhTick,60000);
+WT.every(bhTick,60000);
 /* ---------- Serapan (absorpsi): agresor satu sisi mendominasi tetapi harga tidak ikut bergerak -> sisi lawan menyerap ---------- */
 function absRaw(){
   const W=10*60000, m=new Map(), own=X.ownTickers(), out=[];
@@ -2785,7 +2936,7 @@ function btPrep(rows){                      // rows urut waktu; siapkan deret ha
   ser.forEach((q,tk)=>{ if(q.t.length<20) return; for(let t=q.t[19];t+H30<=lastTs;t+=H15){ const p0=at(tk,t); if(!(p0>0)) continue; const p1=at(tk,t+H15), p2=at(tk,t+H30); if(p1>0) b15.push((p1-p0)/p0*100); if(p2>0) b30.push((p2-p0)/p0*100); } });   // pembanding: semua saham (≥20 transaksi) tiap 15 menit
   return {rows,at,lastTs,b15,b30};
 }
-function btRun(pr,P){                        // meniru aturan alert 🧮: transisi ke pola A, lot besar 15 menit masih beli ≥55%, jeda 30 menit per saham
+function pbRun(pr,P){                        // meniru aturan alert 🧮: transisi ke pola A, lot besar 15 menit masih beli ≥55%, jeda 30 menit per saham
   const st=new Map(), cool=new Map(), touched=new Set(), sg=[], H15=15*60000, H30=30*60000;
   const evalT=(tk,ts)=>{
     const a=st.get(tk); if(a.n<20) return; const r=polaOf(a.g,P), was=a.prev; a.prev=r.pola;
@@ -2806,7 +2957,7 @@ function btRun(pr,P){                        // meniru aturan alert 🧮: transi
   return sg.map(x=>({...x,r15:x.ts+H15<=pr.lastTs?f(x.px,pr.at(x.tk,x.ts+H15)):null,r30:x.ts+H30<=pr.lastTs?f(x.px,pr.at(x.tk,x.ts+H30)):null,rc:f(x.px,pr.at(x.tk,pr.lastTs))}));
 }
 function btEval(preps,P){
-  let S=[]; preps.forEach(pr=>{ S=S.concat(btRun(pr,P)); });
+  let S=[]; preps.forEach(pr=>{ S=S.concat(pbRun(pr,P)); });
   const mean=a=>a.length?a.reduce((t,x)=>t+x,0)/a.length:null, b15=[], b30=[]; preps.forEach(pr=>{ pr.b15.forEach(v=>b15.push(v)); pr.b30.forEach(v=>b30.push(v)); });
   const st=k=>{ const a=S.map(x=>x[k]).filter(x=>x!=null); return {n:a.length,w:a.length?a.filter(x=>x>0).length/a.length*100:null,a:mean(a)}; };
   const base15=mean(b15), base30=mean(b30), s30=st("r30");
@@ -2829,7 +2980,7 @@ async function btStart(){
 }
 function btHtml(){
   const b=RT.bt; if(!b) return "";
-  const head='<div class="ex-card"><h3>🧪 Backtest pola komposisi 🧮 <button class="ex-btn" data-act="rtBtX" style="float:right">✖ Tutup</button></h3>';
+  const head='<div class="ex-card"><h3>🧪 Backtest pola komposisi 🧮 <button class="ex-btn" data-act="rtPbtX" style="float:right">✖ Tutup</button><button class="ex-btn" data-act="rtPbtXls" style="float:right;margin-right:6px">📗 Excel</button></h3>';
   if(b.busy) return head+'<div class="ex-mut">⏳ '+E(b.prog||"")+'</div></div>';
   if(b.err) return head+'<div class="ex-warn">'+E(b.err)+'</div></div>';
   const f=(x,d)=>x==null?"–":(d?(x>=0?"+":"")+x.toFixed(d)+"%":Math.round(x)+"%"), lb=P=>GR[P.B][0]+"+ vs <"+GR[P.S][1]+" lot · besar ≥"+P.Bp+"% · kecil ≤"+P.Sp+"%";
@@ -2840,8 +2991,8 @@ function btHtml(){
     +(b.top.length?b.top.map(r=>row(r,true)).join(""):'<tr><td colspan="7" class="ex-mut">Belum ada kombinasi dengan ≥10 sinyal +30 mnt.</td></tr>')+'</tbody></table></div>'
     +'<div class="ex-warn" style="margin-top:8px;line-height:1.55">⚠️ Hati-hati: ini pengujian pada data yang SAMA dengan yang dipakai memilih ('+b.tested+' kombinasi, hanya '+b.days.length+' hari). Kombinasi terbaik hampir pasti tampak lebih bagus daripada kenyataan ke depan. Pakai sebagai petunjuk arah, ulangi saat arsip lebih banyak, dan jangan menerapkan hasil dengan <30 sinyal tanpa pertimbangan sendiri.</div></div>';
 }
-X.act("rtBt",()=>{ btStart().catch(e=>{ RT.bt={busy:false,err:String(e&&e.message||e)}; dyn(); }); });
-X.act("rtBtX",()=>{ RT.bt=null; dyn(); });
+X.act("rtPbt",()=>{ btStart().catch(e=>{ RT.bt={busy:false,err:String(e&&e.message||e)}; dyn(); }); });
+X.act("rtPbtX",()=>{ RT.bt=null; dyn(); });
 function btApply(i){ const r=RT.bt&&RT.bt.grid&&RT.bt.grid[i]; if(!r) return; CFG.polaS=r.P.S; CFG.polaB=r.P.B; CFG.polaBp=r.P.Bp; CFG.polaSp=r.P.Sp; SV("rt_cfg",CFG); RT.polaPrev=null; X.toast("Batas pola diterapkan: besar "+polaLbl(r.P).big+" ≥"+r.P.Bp+"% · kecil "+polaLbl(r.P).small+" ≤"+r.P.Sp+"%","up"); dyn(); }
 /* ---------- Ringkasan pagi 08:45: hasil kemarin, broker konsisten, posisi terbuka (+ komentar AI bila disiapkan) ---------- */
 const AI_SYS_AM="Kamu analis saham BEI. Kamu menerima data persiapan pagi: hasil sinyal kemarin, broker yang konsisten membeli beberapa hari, dan posisi terbuka. Tulis pembuka hari berbahasa Indonesia, maksimal 12 baris: (1) pelajaran dari hasil kemarin, (2) tiga saham/broker yang layak dipantau saat pembukaan beserta alasan dari data, (3) peringatan risiko untuk posisi terbuka. Jangan mengarang data; sebut bila data kurang. Bukan nasihat investasi.";
@@ -2870,7 +3021,7 @@ function amPlain(d){
 async function amRun(manual){
   if(!RT.bhRows&&cloudOk()){ try{ await bhLoad(); }catch(e){} }
   const d=amData(), plain=amPlain(d); RT.eod={ts:Date.now(),text:plain,title:"☀️ Ringkasan pagi"}; dyn();
-  if(typeof sendTelegramDirect==="function"){ try{ const r=await sendTelegramDirect(plain); if(manual) X.toast(r&&r.ok?"Ringkasan pagi terkirim ke Telegram":"Telegram gagal: "+((r&&r.error)||"tidak diketahui"),r&&r.ok?"up":"down"); }catch(e){ if(manual) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); } }
+  if(typeof sendTelegramDirect==="function"){ try{ const r=await tgSend(plain,!!manual); if(manual) X.toast(r&&r.ok?"Ringkasan pagi terkirim ke Telegram":"Telegram gagal: "+((r&&r.error)||"tidak diketahui"),r&&r.ok?"up":"down"); }catch(e){ if(manual) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); } }
   const gem=LS("rt_ai_prov","")==="gemini";
   if(LS("rt_ai_px",false)||(LS(gem?"rt_ai_gkey":"rt_ai_key","")||"").trim()) await aiRun({kind:"morning",auto:!manual,text:plain.replace(/<[^>]*>/g,"")});     // komentar AI sebagai pesan kedua
 }
@@ -2880,7 +3031,7 @@ function amTick(){
   if(dow===0||dow===6||hm<525||hm>=570||LS("rt_am_day","")===day) return;
   SV("rt_am_day",day); amRun(false).catch(()=>{});
 }
-setInterval(amTick,60000);
+WT.every(amTick,60000);
 X.act("rtAm",()=>{ amRun(true).catch(e=>X.toast("Ringkasan pagi error: "+(e&&e.message||e),"down")); });
 /* ---------- Analisa AI: Claude / Gemini langsung dari browser, atau lewat Edge Function ai-proxy (kunci di server) ---------- */
 RT.cov=RT.cov||{got:0,miss:0,prevMax:0,d:0};
@@ -2961,10 +3112,10 @@ async function aiRun(arg){
     if(!RPL&&(LS("rt_ai_tg",false)||km)&&typeof sendTelegramDirect==="function"){
       try{ const hm=new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});
         const body=(km?"<b>🤖 Komentar AI pagi</b> · ":"<b>🤖 Analisa AI Running Trade</b> · ")+hm+(km?"":jr?" · jurnal posisi":focus?" · "+E(focus):" · seluruh pasar")+(picks.length?"\n<b>Pilihan:</b> "+picks.join(", "):"")+"\n\n"+E(txt).slice(0,3300)+"\n\n<i>Analisa data, bukan nasihat investasi.</i>";
-        const tr=await sendTelegramDirect(body); if(!auto) X.toast(tr&&tr.ok?"Hasil AI terkirim ke Telegram":"Telegram gagal: "+((tr&&tr.error)||"tidak diketahui"),tr&&tr.ok?"up":"down");
+        const tr=await tgSend(body,!auto); if(!auto) X.toast(tr&&tr.ok?"Hasil AI terkirim ke Telegram":"Telegram gagal: "+((tr&&tr.error)||"tidak diketahui"),tr&&tr.ok?"up":"down");
       }catch(e){ if(!auto) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); }
     }
-  }catch(e){ RT.ai.err=String(e&&e.message||e); }
+  }catch(e){ RT.ai.err=String(e&&e.message||e); rtErr("ai",e); }
   RT.ai.busy=false; dyn();
 }
 function aiHtml(){
@@ -2981,7 +3132,7 @@ function aiTick(){ if(RPL) return;              // analisa otomatis berkala: han
   const iv=Math.max(10,+LS("rt_ai_min",30)||30)*60000, ref=RT.aiAt||RT.st.startAt||Date.now();
   if(Date.now()-ref>=iv){ RT.aiAt=Date.now(); aiRun({auto:true}).catch(()=>{}); }
 }
-setInterval(aiTick,60000);
+WT.every(aiTick,60000);
 /* ---------- Evaluasi akhir hari: sinyal hari ini vs harga penutupan, dikirim ke Telegram ---------- */
 function eodBuild(){
   const w=new Date(Date.now()+7*3600000), day=w.toISOString().slice(0,10), t0=Date.parse(day+"T00:00:00+07:00");
@@ -3014,7 +3165,7 @@ function eodText(R){
 }
 async function eodRun(send,manual){
   const R=eodBuild(); RT.eod={ts:Date.now(),text:eodText(R),R}; dyn();
-  if(send&&typeof sendTelegramDirect==="function"){ try{ const r=await sendTelegramDirect(RT.eod.text); if(manual) X.toast(r&&r.ok?"Evaluasi terkirim ke Telegram":"Telegram gagal: "+((r&&r.error)||"tidak diketahui"),r&&r.ok?"up":"down"); }catch(e){ if(manual) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); } }
+  if(send&&typeof sendTelegramDirect==="function"){ try{ const r=await tgSend(RT.eod.text,!!manual); if(manual) X.toast(r&&r.ok?"Evaluasi terkirim ke Telegram":"Telegram gagal: "+((r&&r.error)||"tidak diketahui"),r&&r.ok?"up":"down"); }catch(e){ if(manual) X.toast("Telegram gagal: "+(e&&e.message||e),"down"); } }
 }
 function eodTick(){ if(RPL) return;              // sekali per hari bursa setelah 16:00 WIB (juga menyusul bila halaman baru dibuka sore hari)
   if(!LS("rt_eod",true)) return;
@@ -3022,7 +3173,7 @@ function eodTick(){ if(RPL) return;              // sekali per hari bursa setela
   if(dow===0||dow===6||hm<960||LS("rt_eod_day","")===day||RT.trades.length<30) return;
   SV("rt_eod_day",day); eodRun(true,false).catch(()=>{});
 }
-setInterval(eodTick,60000);
+WT.every(eodTick,60000);
 function eodHtml(){
   const e=RT.eod; if(!e) return "";
   return '<div class="ex-card"><h3>'+(e.title||"📊 Evaluasi sinyal hari ini")+' <button class="ex-btn" data-act="rtEodX" style="float:right">✖ Tutup</button></h3><div style="white-space:pre-wrap;line-height:1.6;font-size:13px">'+e.text.replace(/<(\/?)(b|i)>/g,"§$1$2§").replace(/<[^>]*>/g,"").replace(/§(\/?)(b|i)§/g,"<$1$2>")+'</div><div class="ex-mut" style="margin-top:6px">'+new Date(e.ts).toLocaleTimeString("id-ID")+'</div></div>';
@@ -3045,13 +3196,30 @@ const GUIDE=[
  ["⚠️ Filter pasar · ⛓ transaksi silang","Alert beli diberi tanda/diredam saat pasar melemah; transaksi dengan broker pembeli = penjual diabaikan."],
  ["🩺 Cek kesehatan data","Satu klik: token, REST, cakupan data, Supabase, penyimpanan arsip. Mulai dari sini bila ada yang janggal."]
 ];
-function guideHtml(){ if(!RT.guide) return ""; return '<div class="ex-card"><h3>📖 Panduan fitur <button class="ex-btn" data-act="rtGuideX" style="float:right">✖ Tutup</button></h3>'+GUIDE.map(g=>'<div style="margin:5px 0;line-height:1.55"><b>'+E(g[0])+'</b> — '+E(g[1])+'</div>').join("")+'<div class="ex-mut" style="margin-top:6px">Semua yang bersifat sinyal adalah ringkasan aliran transaksi, bukan nasihat investasi atau jaminan arah harga.</div></div>'; }
+function featGuideHtml(){ if(!RT.guide) return ""; return '<div class="ex-card"><h3>📖 Panduan fitur <button class="ex-btn" data-act="rtGuideX" style="float:right">✖ Tutup</button></h3>'+GUIDE.map(g=>'<div style="margin:5px 0;line-height:1.55"><b>'+E(g[0])+'</b> — '+E(g[1])+'</div>').join("")+'<div class="ex-mut" style="margin-top:6px">Semua yang bersifat sinyal adalah ringkasan aliran transaksi, bukan nasihat investasi atau jaminan arah harga.</div></div>'; }
 X.act("rtGuide",()=>{ RT.guide=!RT.guide; dyn(); });
 X.act("rtGuideX",()=>{ RT.guide=false; dyn(); });
 try{ if(typeof navigator!=="undefined"&&navigator.storage&&navigator.storage.persist) navigator.storage.persist().then(ok=>{ RT.persist=ok; }).catch(()=>{}); }catch(e){}     // minta penyimpanan permanen supaya arsip replay tidak dihapus otomatis browser
+/* ---------- Log error ringan (20 terakhir) + satu tab saja yang mengirim Telegram ---------- */
+function rtErr(w,e){ try{ const L=RT.errs||(RT.errs=[]), m=String(e&&e.message||e).slice(0,160), last=L[L.length-1]; if(last&&last.w===w&&last.m===m){ last.n++; last.t=RDate.now(); return; } L.push({t:RDate.now(),w,m,n:1}); if(L.length>20) L.shift(); }catch(x){} }
+window.addEventListener("error",ev=>{ const st=String(ev&&ev.error&&ev.error.stack||""), fn=String(ev&&ev.filename||""); if(/running-trade/.test(fn)||/running-trade/.test(st)) rtErr("error",(ev&&ev.error)||(ev&&ev.message)); });
+window.addEventListener("unhandledrejection",ev=>{ const r=ev&&ev.reason; if(/running-trade/.test(String(r&&r.stack||""))) rtErr("promise",r); });
+const TAB_ID=Math.random().toString(36).slice(2,8);
+function isLeader(){      // kunci di localStorage: tab pemegang kunci terbaru (≤15 dtk) = pengirim Telegram; tab lain hanya menampilkan
+  try{ const now=RDate.now(); let L=null; try{ L=JSON.parse(localStorage.getItem("rt_leader")||"null"); }catch(e){}
+    if(!L||L.id===TAB_ID||now-L.ts>15000){ localStorage.setItem("rt_leader",JSON.stringify({id:TAB_ID,ts:now})); RT.leader=true; return true; }
+    RT.leader=false; return false; }catch(e){ return true; }
+}
+const tgSend=(text,force)=>{ if(!force&&!isLeader()){ RT.st.tgSkipped=(RT.st.tgSkipped||0)+1; return Promise.resolve({ok:true,skipped:true}); } return sendTelegramDirect(text); };
+WT.every(isLeader,5000);
 /* ---------- Cek kesehatan data: diagnostik berbahasa biasa ---------- */
 function healthRun(){
   const s=RT.st, it=[], add=(lv,t)=>it.push({lv,t}), now=Date.now();
+  add("ok","Versi running-trade.js: "+RT_BUILD+" (tab "+TAB_ID+")");
+  add(WT.ok()?"ok":"warn",WT.ok()?"Timer latar belakang (Web Worker) aktif — polling tidak melambat saat tab tersembunyi":"Web Worker tidak tersedia — browser memperlambat polling saat tab tersembunyi; biarkan tab Running Trade tetap terlihat");
+  if(RT.tickMax>10000) add("warn","Timer utama sempat tertahan "+Math.round(RT.tickMax/1000)+" dtk dalam 10 menit terakhir (tab tersembunyi/ditidurkan) — data bisa bolong pada jeda itu");
+  add(RT.leader===false?"warn":"ok",RT.leader===false?"Tab lain yang mengirim Telegram (tab ini hanya menampilkan)":"Tab ini pengirim Telegram"+(s.tgSkipped?" ("+s.tgSkipped+" pesan dilewati saat tab lain memegang kunci)":""));
+  if(RT.errs&&RT.errs.length) add("warn",RT.errs.length+" error tercatat; terakhir: "+RT.errs.slice(-3).reverse().map(x=>x.w+": "+x.m+(x.n>1?" (×"+x.n+")":"")).join(" | "));
   add(RT.on?"ok":"bad",RT.on?"Perekaman aktif":"Perekaman berhenti — tekan ▶ Mulai");
   add(s.open===false?"warn":"ok",s.open===false?"Pasar tutup (data terakhir "+(s.dataDate||"-")+")":"Pasar buka");
   const tok=typeof state!=="undefined"&&state?state.stockbitToken:null;
@@ -3091,7 +3259,7 @@ function healthHtml(){
 }
 X.act("rtHealth",()=>{ try{ healthRun(); }catch(e){ X.toast("Cek kesehatan error: "+(e&&e.message||e),"down"); } });
 X.act("rtHealthX",()=>{ RT.health=null; dyn(); });
-X.act("rtCopyDiag",()=>copy(JSON.stringify({stats:RT.st,cfg:{ws:CFG.ws,rest:CFG.rest,feed:CFG.feed,rejQuote:CFG.rejQuote,url:CFG.url},first:RT.first,restKeys:RT.restKeys,rest:RT.restRaw,unparsed:RT.samples},null,1),"Diagnostik disalin — tempel ke chat"));
+X.act("rtCopyDiag",()=>copy(JSON.stringify({build:RT_BUILD,worker:WT.ok(),leader:RT.leader,tickMaxMs:RT.tickMax||0,errs:RT.errs||[],stats:RT.st,cfg:{ws:CFG.ws,rest:CFG.rest,feed:CFG.feed,rejQuote:CFG.rejQuote,url:CFG.url},first:RT.first,restKeys:RT.restKeys,rest:RT.restRaw,unparsed:RT.samples},null,1),"Diagnostik disalin — tempel ke chat"));
 X.act("rtCopyMkt",()=>{       // CSV tabel Semua saham sesuai urutan sort yang sedang aktif
   const M=(RT.mkt||[]).slice(), c=RT.sort.rtm; if(c&&RT.mktCols[c.i]&&RT.mktCols[c.i].k){ const k=RT.mktCols[c.i].k; M.sort((a,b)=>{ const x=k(a),y=k(b); return (typeof x==="string"?x.localeCompare(y):x-y)*c.d; }); }
   copy(["ticker,harga,chg_pct,nilai_total,net_nilai,rasio_beli,lot_beli,lot_jual,net_lot,lot_besar_n,net_lot_besar,lot_terbesar,trx_per_menit,umur_dtk"].concat(M.map(a=>[a.tk,a.last,a.chg.toFixed(2),Math.round(a.vt),Math.round(a.net),(a.ratio*100).toFixed(0),a.bl,a.sl,a.netL,a.big,a.bigNet,a.mx,a.rate.toFixed(1),a.age].join(","))).join("\n"),"Tabel Semua saham disalin");
@@ -3137,25 +3305,6 @@ X.act("rtTokSync",async()=>{
   try{ const ok=await syncStockbitTokenFromSupabase(); if(ok) RT.st.restErr=null; X.toast(ok?"Token diperbarui dari Supabase":"Tidak ada token baru di Supabase (sudah terbaru, atau tabel/extension belum terpasang)",ok?"up":"down"); dyn(); }
   catch(e){ X.toast("Sinkron token gagal: "+(e&&e.message||e),"down"); }
 });
-X.act("rtExpDl",()=>{ if(!Object.keys(RT.tblData).length){ X.toast("Belum ada tabel — tekan ▶ Mulai dulu","down"); return; } dlCsv(exportCsv()); });
-async function loadXlsx(){
-  if(typeof XLSX!=="undefined") return XLSX;
-  await new Promise((ok,no)=>{ const sc=document.createElement("script"); sc.src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"; sc.onload=ok; sc.onerror=()=>no(new Error("library XLSX gagal dimuat")); document.head.appendChild(sc); });
-  if(typeof XLSX==="undefined") throw new Error("library XLSX tidak tersedia");
-  return XLSX;
-}
-function xlsxCell(h,r){ let v; try{ v=h.k(r); }catch(e){ v=null; } if(h.h==="Waktu"&&typeof v==="number") return new Date(v); if(v==null) return ""; if(typeof v==="number") return isFinite(v)?v:""; if(typeof v==="boolean") return v; return String(v); }
-X.act("rtExpXlsx",async()=>{
-  const ids=Object.keys(RT.tblData).filter(id=>RT.tblData[id].rows.length); if(!ids.length){ X.toast("Belum ada tabel — tekan ▶ Mulai dulu","down"); return; }
-  try{
-    const XL=await loadXlsx(), wb=XL.utils.book_new(), used=new Set();
-    ids.forEach(id=>{ const t=RT.tblData[id], cs=t.cols.filter(h=>h.k);
-      const aoa=[cs.map(h=>String(h.h).replace(/<[^>]*>/g,""))].concat(t.rows.map(r=>cs.map(h=>xlsxCell(h,r))));
-      let nm=expName(id).replace(/[\[\]:*?\/\\]/g," ").replace(/\s+/g," ").trim().slice(0,31)||id, k=2; while(used.has(nm.toLowerCase())) nm=nm.slice(0,28)+" "+(k++); used.add(nm.toLowerCase());
-      XL.utils.book_append_sheet(wb,XL.utils.aoa_to_sheet(aoa,{cellDates:true}),nm); });
-    XL.writeFile(wb,"running-trade-"+new Date().toISOString().slice(0,16).replace(/[-:T]/g,"")+".xlsx"); X.toast("Excel diunduh: "+ids.length+" sheet","up");
-  }catch(e){ X.toast("Ekspor Excel gagal: "+String(e&&e.message||e).slice(0,120)+" — pakai Unduh semua (CSV)","down"); }
-});
 X.act("rtExpCopy",()=>{ if(!Object.keys(RT.tblData).length){ X.toast("Belum ada tabel — tekan ▶ Mulai dulu","down"); return; } copy(exportCsv(),"Semua tabel disalin (CSV)"); });
 X.act("rtDigestNow",()=>{ sendDigest("manual"); });
 X.act("rtBt",()=>{ btRun(); dyn(); });
@@ -3185,7 +3334,7 @@ document.addEventListener("click",e=>{
   let n=c("[data-rt-posclear]"); if(n){ const cl=POS.filter(q=>q.cl).length; if(cl&&confirm("Hapus "+cl+" posisi yang sudah ditutup dari daftar? Ringkasan hasil ikut direset.")){ for(let i=POS.length-1;i>=0;i--) if(POS[i].cl) POS.splice(i,1); savePos(); dyn(); X.toast("Posisi yang sudah ditutup dihapus","up"); } return; }
   n=c("[data-rt-upre]"); if(n){ const q=userPres().find(z=>z.id===n.getAttribute("data-rt-upre")); if(q){ readCfg(); applyPreset(q.v,q.n); } return; }
   n=c("[data-rt-udel]"); if(n){ const L=userPres(), q=L.find(z=>z.id===n.getAttribute("data-rt-udel")); if(q&&confirm("Hapus preset \""+q.n+"\"?")){ SV("rt_presets_user",L.filter(z=>z.id!==q.id)); X.repaint(); dyn(); X.toast("Preset dihapus","up"); } return; }
-  n=c("[data-rt-csv]"); if(n){ const id=n.getAttribute("data-rt-csv"), tx=exportTable(id); if(!tx){ X.toast("Tabel kosong — tidak ada yang diunduh","down"); return; } dlCsv(tx,expName(id).replace(/[^\w]+/g,"-").replace(/^-+|-+$/g,"").toLowerCase()||id); return; }
+  n=c("[data-rt-xls]"); if(n){ const id=n.getAttribute("data-rt-xls"), sh=xlsFromTable(id); if(!sh){ X.toast("Tabel kosong — tidak ada yang diunduh","down"); return; } exportXlsx([sh],"Running Trade — "+sh.desc,expName(id).replace(/[^\w]+/g,"-").replace(/^-+|-+$/g,"").toLowerCase()||id,"Excel diunduh: "+sh.desc); return; }
   n=c("[data-rt-sort]"); if(n){ sortClick(n); return; }
   if(e.target&&e.target.id==="rtScPop"){ scClose(); return; }
   n=c("[data-rt-scx]"); if(n){ scClose(); return; }
@@ -3226,16 +3375,18 @@ document.addEventListener("change",e=>{
 });
 loadTrades(); idbRestore();
 window.addEventListener("pagehide",saveTrades);
-setInterval(()=>{ saveTrades(); idbSave(); },15000);
-if(window.__RT_TEST) window.__RT_TEST.api={absRaw,polaOf,polaP,btPrep,btRun,btEval,amData,amPlain,bhPre,dynRender:dyn,now:()=>Date.now(),RT,CFG,ingest,repeatRaw,compRaw,btRaw,bhList,bhLoad,jrnRows,jrnStats,rpStart,rpSeek,rpSet,replayTick,rpFeed,rgBad,fire,alerts,POS,eodBuild,eodText,splitRaw,aiSnapshot,healthRun,rec,sigs,trimSet};
+WT.every(()=>{ saveTrades(); idbSave(); },15000);
+if(window.__RT_TEST) window.__RT_TEST.api={WT,isLeader,tgSend,rtErr,RT_BUILD,xlsxBuild,xlsFromTable,xlsSigSheet,xlsPbtSheet,xlsInfo,xlsZip,btRunOrig:btRun,absRaw,polaOf,polaP,btPrep,pbRun,btEval,amData,amPlain,bhPre,dynRender:dyn,now:()=>Date.now(),RT,CFG,ingest,repeatRaw,compRaw,btRaw,bhList,bhLoad,jrnRows,jrnStats,rpStart,rpSeek,rpSet,replayTick,rpFeed,rgBad,fire,alerts,POS,eodBuild,eodText,splitRaw,aiSnapshot,healthRun,rec,sigs,trimSet};
 X.addTab("rt","⚡ Running Trade",view,dyn);
-setInterval(()=>{
+WT.every(()=>{
   try{
+    const tn=RDate.now(); if(RT.tickAt){ if(!RT.tickMaxAt||tn-RT.tickMaxAt>600000){ RT.tickMax=0; RT.tickMaxAt=tn; } if(tn-RT.tickAt>RT.tickMax) RT.tickMax=tn-RT.tickAt; } RT.tickAt=tn;     // jeda terpanjang antar tick (tanda timer diperlambat)
     if(RPL){ replayTick(); alerts(); }
     else { persTick(); alerts(); evalSigs(); digestTick(); tokenTick(); cloudTick(); bdTick().catch(()=>{}); dailyTick().catch(()=>{}); prevTick().catch(()=>{}); qsTick().catch(()=>{}); }
     const pg=document.getElementById("exPage");
     let hv=false; try{ hv=!!(CFG.hoverPause&&document.querySelector("#rtDyn .ex-wrap:hover")); }catch(e){}
-    if(pg&&pg.classList.contains("on")&&X.current()==="rt"&&!RT.frozen&&!hv) dyn();
-  }catch(e){ console.warn("running-trade:",e); }
+    if(pg&&pg.classList.contains("on")&&X.current()==="rt"&&!RT.frozen&&!hv&&document.visibilityState!=="hidden") dyn();      // tab tersembunyi: tidak membangun HTML sia-sia
+  }catch(e){ console.warn("running-trade:",e); rtErr("tick",e); }
 },1500);
+document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible"){ try{ eodTick(); amTick(); dyn(); }catch(e){ rtErr("visible",e); } } });     // kembali ke tab: susul jadwal yang terlewat dan segarkan tampilan
 })();
