@@ -10707,6 +10707,7 @@ function renderDetailModalContent(){
   const liveResolved = resolveDetailLiveRow(state.detailTicker);
   if (liveResolved) s = liveResolved.row;
   const tabs = [
+    { key:"keputusan", label:"🧭 Keputusan" },
     { key:"teknikal", label:"📊 Teknikal" },
     { key:"fundamental", label:"💰 Fundamental" },
     { key:"bandarmologi", label:"🐋 Bandarmologi (IDX)" },
@@ -10720,7 +10721,8 @@ function renderDetailModalContent(){
   ];
   const tabBtns = tabs.map(t => `<button type="button" class="detail-tab-btn ${state.detailTab===t.key?'active':''}" data-detail-tab="${t.key}">${t.label}</button>`).join("");
   let body = "";
-  if(state.detailTab === "teknikal") body = renderDetailTeknikal(s);
+  if(state.detailTab === "keputusan") body = renderDetailKeputusan(s);
+  else if(state.detailTab === "teknikal") body = renderDetailTeknikal(s);
   else if(state.detailTab === "fundamental") body = renderDetailFundamental(s);
   else if(state.detailTab === "bandarmologi") body = renderDetailBandarmologi(s);
   else if(state.detailTab === "brokersum") body = renderDetailBrokerSummary(s);
@@ -20923,7 +20925,7 @@ function renderWatchlist(){
   const totPl = totEntry>0 ? ((totNow-totEntry)/totEntry)*100 : null;
   const header = rows.some(s=>{const e=Number((meta[s.ticker]||{}).entry); return isFinite(e)&&e>0;}) ? `
     <div class="panel wl-portfolio-header"><div><div class="summary-lbl">Total P&L belum terealisasi (equal-weight)</div><div class="summary-val mono" style="color:${totPl!=null&&totPl>=0?'var(--up)':'var(--down)'}">${totPl!=null?dNum(totPl,{plusSign:true,decimals:2,suffix:'%'}):'-'}</div></div><div style="text-align:right"><div class="summary-lbl">Jumlah saham</div><div class="summary-val">${rows.length}</div></div></div>` : "";
-  return bulkToolbar+header+`<div class="wl-grid">${cards}</div>`;
+  return bulkToolbar+header+kpTabelHtml(rows)+`<div class="wl-grid">${cards}</div>`;
 }
 
 function renderPortoFormFields(){
@@ -21166,7 +21168,7 @@ function renderPortfolio(){
       </table>
     </div>`;
 
-  return bulkToolbar + topBar + summary + (state.portoView === "posisi" ? `<div id="pfPosisiWrap">${renderPortoPositionsTable()}</div>` : table);
+  return bulkToolbar + topBar + summary + (state.portoView === "posisi" ? `<div id="pfPosisiWrap">${kpJualHtml()+renderPortoPositionsTable()}</div>` : table);
 }
 
 
@@ -21254,10 +21256,35 @@ function updatePortfolioSummaryLive(){
   if(state.portoView === "posisi"){
     const posWrap = document.getElementById("pfPosisiWrap");
     if(posWrap){
-      posWrap.innerHTML = renderPortoPositionsTable();
+      posWrap.innerHTML = kpJualHtml()+renderPortoPositionsTable();
       rebindGenericTable("portoPosisi"); // innerHTML diganti di luar attachContentEvents, jadi perlu di-rebind manual
     }
   }
+}
+
+// Batas jual per jenis porto, dalam % dari harga beli rata-rata: [cut loss, target untung]
+const KP_BATAS = { Scalping:[3,5], Swing:[7,15], Investasi:[15,30] };
+function kpVonisJual(g){
+  const [cl, tp] = KP_BATAS[g.jenisPorto] || KP_BATAS.Investasi;
+  const stop = roundToTick(g.avgHarga*(1-cl/100), "up"), target = roundToTick(g.avgHarga*(1+tp/100), "up");
+  const x = resolveDetailLiveRow(g.ticker)?.row || enriched().find(s => s.ticker === g.ticker);
+  const harga = g.currentPrice, out = (judul, tone, alasan, urut) => ({ ...g, stop, target, judul, tone, alasan, urut });
+  if(!(harga > 0) || !(g.avgHarga > 0)) return out("Data kurang", "muted", "Harga belum tersedia", 5);
+  const sig = x ? sigCalc(x) : null, lemah = !!(sig && sig.hasData && sig.score < 5);
+  const tembus = !!(x && Number(x.support) > 0 && harga < Number(x.support));
+  if(harga <= stop) return out("Cut loss", "down", `Turun melewati batas ${cl}%`, 0);
+  if(harga >= target) return out("Ambil untung", "up", `Target ${tp}% tercapai, bisa jual sebagian`, 1);
+  if(lemah || tembus) return out(harga > g.avgHarga ? "Amankan untung" : "Waspada", "gold", [lemah && `skor ${sig.score}/10`, tembus && "di bawah support"].filter(Boolean).join(", "), 2);
+  if(!sig || !sig.hasData) return out("Tahan", "muted", "Belum kena batas; data teknikal kosong", 4);
+  return out("Tahan", "muted", `Belum kena batas, skor ${sig.score}/10`, 3);
+}
+function kpJualHtml(){
+  const data = computePortoPositions(state.portoFilterJenis).map(kpVonisJual).sort((a,b) => a.urut - b.urut);
+  if(!data.length) return "";
+  return `<div class="panel" style="overflow-x:auto;margin-bottom:12px;"><div class="detail-subtitle">Keputusan jual</div>
+    <table style="width:100%;font-size:13px;border-collapse:collapse;text-align:left;"><tr><th>Saham</th><th>Kesimpulan</th><th>Harga beli</th><th>Harga kini</th><th>Cut loss</th><th>Target</th><th>Alasan</th></tr>
+    ${data.map(d => `<tr style="border-top:1px solid rgba(128,128,128,.2);"><td style="padding:6px 8px 6px 0;"><button class="ticker-link ticker-cell" data-detail="${d.ticker}">${d.ticker}</button> <span style="color:var(--muted);font-size:11px;">${escapeHtml(d.jenisPorto)}</span></td><td>${pillHtml(d.judul, d.tone)}</td><td>${fmtNum(Math.round(d.avgHarga))}</td><td>${fmtNum(d.currentPrice)}</td><td>${fmtNum(d.stop)}</td><td>${fmtNum(d.target)}</td><td style="color:var(--muted);">${d.alasan}</td></tr>`).join("")}
+    </table></div>`;
 }
 
 function renderPortoPositionsTable(){
@@ -29712,6 +29739,76 @@ function roundToTick(price, mode){
 //         tidak pakai TP1 + max(1R, ATR14).
 // R dihitung dari entry batas atas supaya rasio yang ditampilkan adalah
 // skenario terburuk (beli di harga tertinggi dari area entry).
+// ===== Tab Keputusan: rangkuman sinyal + pemeriksaan risiko + ukuran lot =====
+function kpNum(k, def){ try{ const v = parseFloat(localStorage.getItem(k)); return v > 0 ? v : def; }catch(e){ return def; } }
+function kpHitung(entry, sl, tp){
+  const fb = (state.feeBeliDefaultPct ?? FEE_BELI_DEFAULT_PCT)/100, fj = (state.feeJualDefaultPct ?? FEE_JUAL_DEFAULT_PCT)/100;
+  const modal = kpNum("ihsg_kp_modal", 10000000), risiko = kpNum("ihsg_kp_risiko", 1);
+  const beli = entry*(1+fb), rugi = beli - sl*(1-fj), untung = tp*(1-fj) - beli;
+  const lot = Math.max(0, Math.floor(Math.min(modal*risiko/100/rugi, modal/beli)/100));
+  return { modal, risiko, lot, rr: untung/rugi, dana: lot*100*beli, rugiRp: lot*100*rugi, untungRp: lot*100*untung, impas: roundToTick(beli/(1-fj), "up") };
+}
+function kpHasilHtml(entry, sl, tp){
+  const h = kpHitung(entry, sl, tp), rp = v => "Rp" + fmtNum(Math.round(v));
+  if(!h.lot) return "Modal atau batas risiko terlalu kecil untuk 1 lot di saham ini.";
+  return `Beli maksimal <b>${fmtNum(h.lot)} lot</b> (${rp(h.dana)}).<br>Kena stop loss: rugi ${rp(h.rugiRp)}. Kena TP1: untung ${rp(h.untungRp)}.<br>Harga impas setelah fee: ${fmtNum(h.impas)}.`;
+}
+function kpUbah(key, val, entry, sl, tp){
+  try{ localStorage.setItem(key, val); }catch(e){ logErr("kpUbah", e); }
+  const el = document.getElementById("kpHasil"); if(el) el.innerHTML = kpHasilHtml(entry, sl, tp);
+}
+function kpVonis(s, sig, p, pasar){
+  const h = kpHitung(p.entryHigh, p.sl, p.tp1);
+  const nilai = Number(s.valueTraded || s.turnover) || 0, rsi = sigN(s.rsi14);
+  const cek = [
+    ["Tidak disuspensi", !s.suspended, s.suspended ? "Sedang suspensi" : "Bisa ditransaksikan"],
+    ["Skor teknikal minimal 7", sig.score >= 7, `${sig.score}/10 (${sig.label})`],
+    ["Imbal hasil sepadan risiko", h.rr >= 1.3, `${h.rr.toFixed(2)} : 1 setelah fee (minimal 1,3)`],
+    ["Belum jenuh beli", rsi != null && rsi <= 75, rsi == null ? "RSI kosong" : `RSI ${rsi.toFixed(0)} (batas 75)`],
+    ["Cukup likuid", nilai >= 1e9, nilai ? `Nilai transaksi Rp${fmtCompactID(nilai)} (minimal Rp1 miliar)` : "Data nilai transaksi kosong"],
+    ["Pasar tidak bearish", pasar.tone !== "down", pasar.verdict]
+  ];
+  const gagal = cek.filter(c => !c[1]).length;
+  const [judul, tone, saran] = s.suspended ? ["Hindari", "down", "Saham sedang disuspensi."]
+    : sig.score < 5 ? ["Belum layak beli", "down", "Sinyal teknikal masih lemah."]
+    : gagal ? ["Tunggu", "gold", `Ada ${gagal} syarat belum terpenuhi.`]
+    : ["Layak dipertimbangkan", "up", "Semua syarat terpenuhi. Tetap pasang stop loss."];
+  return { h, cek, gagal, judul, tone, saran };
+}
+function kpTabelHtml(rows){
+  const pasar = computeMarketRegimeChecklist(enriched(), state.ihsgIndexLive);
+  const urut = { up:0, gold:1, down:2 };
+  const data = rows.map(r => {
+    const x = resolveDetailLiveRow(r.ticker)?.row || r, sig = sigCalc(x), p = computeTradePlan(x);
+    if(!sig.hasData || !p) return { t:r.ticker, judul:"Data kurang", tone:"muted", skor:0, rr:null, sl:null };
+    const v = kpVonis(x, sig, p, pasar);
+    return { t:r.ticker, judul:v.judul, tone:v.tone, skor:sig.score, rr:v.h.rr, sl:p.sl, ket:v.cek.filter(c => !c[1]).map(c => c[0]).join(", ") };
+  }).sort((a,b) => (urut[a.tone] ?? 3) - (urut[b.tone] ?? 3) || b.skor - a.skor || (b.rr||0) - (a.rr||0));
+  return `<div class="panel" style="overflow-x:auto;margin-bottom:12px;"><div class="detail-subtitle">Peringkat keputusan</div>
+    <table style="width:100%;font-size:13px;border-collapse:collapse;text-align:left;"><tr><th>Saham</th><th>Kesimpulan</th><th>Skor</th><th>Imbal : risiko</th><th>Stop loss</th><th>Yang belum terpenuhi</th></tr>
+    ${data.map(d => `<tr style="border-top:1px solid rgba(128,128,128,.2);"><td style="padding:6px 8px 6px 0;"><button class="ticker-link ticker-cell" data-detail="${d.t}">${d.t}</button></td><td>${pillHtml(d.judul, d.tone)}</td><td>${d.skor || "-"}</td><td>${d.rr == null ? "-" : d.rr.toFixed(2)}</td><td>${fmtNum(d.sl)}</td><td style="color:var(--muted);">${d.ket || "-"}</td></tr>`).join("")}
+    </table></div>`;
+}
+function renderDetailKeputusan(s){
+  const sig = sigCalc(s), p = computeTradePlan(s);
+  if(!sig.hasData || !p) return `<p>Data teknikal belum cukup. Tarik data historis saham ini dulu.</p>`;
+  const pasar = computeMarketRegimeChecklist(enriched(), state.ihsgIndexLive);
+  const { h, cek, judul, tone, saran } = kpVonis(s, sig, p, pasar);
+  const daftar = arah => Object.keys(sig.parts).filter(k => sig.parts[k]*arah > 0.15).map(k => SIG_LABEL[k]).join(", ") || "tidak ada";
+  const arg = `${p.entryHigh},${p.sl},${p.tp1}`;
+  const isian = (label, key, val) => `<label style="font-size:12px;">${label}<br><input type="number" min="0" step="any" value="${val}" oninput="kpUbah('${key}',this.value,${arg})"></label>`;
+  return `
+    <div style="margin:10px 0;">${pillHtml(judul, tone)} <span style="margin-left:6px;">${saran}</span></div>
+    <div style="font-size:13px;margin-bottom:10px;">Mendukung: <b style="color:var(--up)">${daftar(1)}</b><br>Memberatkan: <b style="color:var(--down)">${daftar(-1)}</b></div>
+    ${cek.map(([n, ok, ket]) => `<div style="display:flex;gap:8px;padding:6px 0;border-bottom:1px solid rgba(128,128,128,.2);font-size:13px;"><span>${ok ? "✅" : "⚠️"}</span><span style="flex:1;">${n}</span><span style="color:var(--muted);text-align:right;">${ket}</span></div>`).join("")}
+    <div class="detail-subtitle">Rencana harga</div>
+    <div style="font-size:13px;">Beli ${fmtNum(p.entryLow)}–${fmtNum(p.entryHigh)}, stop loss ${fmtNum(p.sl)}, TP1 ${fmtNum(p.tp1)}, TP2 ${fmtNum(p.tp2)}.</div>
+    <div class="detail-subtitle">Berapa lot?</div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;">${isian("Modal (Rp)", "ihsg_kp_modal", h.modal)}${isian("Risiko per transaksi (%)", "ihsg_kp_risiko", h.risiko)}</div>
+    <div id="kpHasil" style="font-size:13px;margin-top:8px;line-height:1.6;">${kpHasilHtml(p.entryHigh, p.sl, p.tp1)}</div>
+    <p style="font-size:11px;color:var(--muted);">Alat bantu dari aturan teknikal, bukan rekomendasi beli atau jual. Hitungan lot memakai harga beli teratas.</p>`;
+}
+
 function computeTradePlan(s, refPrice){
   if (!s) return null;
   const px = Number.isFinite(Number(refPrice)) && Number(refPrice) > 0
